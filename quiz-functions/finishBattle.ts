@@ -21,7 +21,7 @@ import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/clie
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import { createErrorResponse, createSuccessResponse } from 'quiz-utils/idempotencyUtils';
 import { gradeUserAnswer } from 'quiz-utils/gradingManager';
-import { addCounts, readStats } from './questionStats';
+import { addCounts, readStats, timedMs } from './questionStats';
 import { addFinishedBattle } from './achievementStats';
 import { grantQuizMilk } from './quizMilk';
 import { grantBattleRewards, type RewardLine } from './gearRewards';
@@ -97,7 +97,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     //   이 판에 나온 문제 자료를 먼저 한꺼번에 읽어 둔다 (getQuestionData 는 문제 번호마다 캐시 — 콜드 스타트에 답마다 차례로 S3 를 읽지 않게)
     const ids = [...new Set(req.answers.map((a) => a.q))];
     await Promise.all(ids.map((q) => gradeUserAnswer(q, '').catch(() => undefined)));
-    const counts: Record<string, { A: number; C: number }> = {};
+    const counts: Record<string, { A: number; C: number; T?: number; N?: number }> = {};
     let corrects = 0;
     let graded = 0;
     for (const ans of req.answers) {
@@ -110,6 +110,12 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       const row = (counts[ans.q] ??= { A: 0, C: 0 });
       row.A += 1;
       row.C += correct ? 1 : 0;
+      // 맞힌 답의 시간 (커리어 '실력', 2026-11-28)
+      const t = timedMs(correct, ans.ms);
+      if (t !== undefined) {
+        row.T = (row.T ?? 0) + t;
+        row.N = (row.N ?? 0) + 1;
+      }
       corrects += correct ? 1 : 0;
       graded += 1;
     }

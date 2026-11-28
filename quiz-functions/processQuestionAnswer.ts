@@ -174,7 +174,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
     // 문제별 정답률 (2026-11-09, 커리어 "정답률" 탭): 답할 때마다 푼 횟수·맞힌 횟수를 센다. 실패해도 채점은 계속
     try {
-      await recordAnswer(playerID, String(currentQuestionID), !!gradingResult.bIsCorrect);
+      await recordAnswer(playerID, String(currentQuestionID), !!gradingResult.bIsCorrect, answerMs);   // 2026-11-28: 맞힌 답의 시간도 (커리어 '실력')
     } catch (e) {
       console.error('[ProcessQuestionAnswer] question stats update failed:', e);
     }

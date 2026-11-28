@@ -30,7 +30,7 @@ async function readStats(playerId) {
   );
   const out = {};
   for (const [name, value] of Object.entries(res.Item || {})) {
-    const m = /^([AC])_(.+)$/.exec(name);
+    const m = /^([ACTN])_(.+)$/.exec(name);
     if (!m || value.N === void 0) continue;
     const row = out[m[2]] ??= { A: 0, C: 0 };
     row[m[1]] = Number(value.N);

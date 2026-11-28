@@ -9,6 +9,11 @@ import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/clie
 var QUESTION_STATS_TABLE = "PlayerQuestionStats";
 var ddb = new DynamoDBClient({ region: process.env.REGION });
 var key = (questionId) => String(questionId).replace(/[^0-9A-Za-z_]/g, "_");
+function timedMs(correct, ms) {
+  if (!correct || typeof ms !== "number" || !Number.isFinite(ms)) return void 0;
+  if (ms < 150 || ms > 6e4) return void 0;
+  return Math.round(Math.min(ms, 2e4));
+}
 async function addCounts(playerId, counts) {
   const ids = Object.keys(counts);
   for (let i = 0; i < ids.length; i += 40) {
@@ -22,6 +27,14 @@ async function addCounts(playerId, counts) {
       values[`:a${j}`] = { N: String(counts[id].A) };
       values[`:c${j}`] = { N: String(counts[id].C) };
       parts.push(`#a${j} :a${j}`, `#c${j} :c${j}`);
+      const n = counts[id].N ?? 0;
+      if (n > 0) {
+        names[`#t${j}`] = `T_${q}`;
+        names[`#n${j}`] = `N_${q}`;
+        values[`:t${j}`] = { N: String(Math.round(counts[id].T ?? 0)) };
+        values[`:n${j}`] = { N: String(n) };
+        parts.push(`#t${j} :t${j}`, `#n${j} :n${j}`);
+      }
     });
     await ddb.send(
       new UpdateItemCommand({
@@ -40,7 +53,7 @@ async function readStats(playerId) {
   );
   const out = {};
   for (const [name, value] of Object.entries(res.Item || {})) {
-    const m = /^([AC])_(.+)$/.exec(name);
+    const m = /^([ACTN])_(.+)$/.exec(name);
     if (!m || value.N === void 0) continue;
     const row = out[m[2]] ??= { A: 0, C: 0 };
     row[m[1]] = Number(value.N);
@@ -490,6 +503,11 @@ var handler = async (event) => {
       const row = counts[ans.q] ??= { A: 0, C: 0 };
       row.A += 1;
       row.C += correct ? 1 : 0;
+      const t2 = timedMs(correct, ans.ms);
+      if (t2 !== void 0) {
+        row.T = (row.T ?? 0) + t2;
+        row.N = (row.N ?? 0) + 1;
+      }
       corrects += correct ? 1 : 0;
       graded += 1;
     }
