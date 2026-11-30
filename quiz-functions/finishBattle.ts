@@ -24,6 +24,8 @@ import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/clie
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import { createErrorResponse, createSuccessResponse } from 'quiz-utils/idempotencyUtils';
 import { gradeUserAnswer } from 'quiz-utils/gradingManager';
+import { getQuizData } from 'quiz-utils/quizManager';
+import { parseDifficulty } from './difficulty';
 import { addCounts, readStats, timedMs } from './questionStats';
 import { addFinishedBattle } from './achievementStats';
 import { grantQuizMilk } from './quizMilk';
@@ -32,7 +34,7 @@ import { grantTowerClear, towerStatus, type TowerResult } from './towerStore';
 import { TOWER_MIN_CORRECTS } from './towerRules';
 import { battleXp, TOWER_XP_PER_FLOOR } from './playerLevel';
 import { addXp, type XpGain } from './skillTreeStore';
-import { grimoire, parseFinishRequest, suspicious, updateRecord, type BattleRecord, type BattleSession } from './battleRules';
+import { difficultySetIds, grimoire, parseFinishRequest, suspicious, updateRecord, type BattleRecord, type BattleSession } from './battleRules';
 
 const dynamoDBClient = new DynamoDBClient({ region: process.env.REGION });
 const PLAYER_TABLE = 'PlayerResources';
@@ -61,6 +63,22 @@ async function readPlayer(me: string) {
         BattleTotals?: Record<string, number>;
       })
     : undefined;
+}
+
+// 이 판의 난이도에 나올 수 있는 문제 번호 (단 아홉의 그 난이도 묶음 — battleRules.difficultySetIds, 2026-11-30 게임 §141).
+//   S3 quiz/Quiz_0.json 을 읽지 못하면 undefined — 그때는 묶음 검사를 건너뛴다 (판 끝은 막지 않는다)
+async function allowedQuestions(difficulty: unknown): Promise<Set<string> | undefined> {
+  try {
+    const sets = await Promise.all(difficultySetIds(parseDifficulty(difficulty) ?? 'easy').map((id) => getQuizData(id)));
+    const ids = new Set<string>();
+    for (const s of sets) {
+      for (const q of s?.QuestionIDs ?? []) ids.add(String(q));
+    }
+    return ids.size > 0 ? ids : undefined;
+  } catch (e) {
+    console.error('[FinishBattle] question sets unreadable - set check skipped', e);
+    return undefined;
+  }
 }
 
 async function grimoireFor(me: string, pool: string[], added: Record<string, { A: number; C: number }>) {
@@ -107,7 +125,14 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     const counts: Record<string, { A: number; C: number; T?: number; N?: number }> = {};
     let corrects = 0;
     let graded = 0;
+    //   이 판의 문제 묶음 밖의 답은 세지 않는다 (정답률에도 넣지 않음) — 하나라도 있으면 의심 판 (§141)
+    const allowed = await allowedQuestions(battle.Difficulty);
+    let outside = 0;
     for (const ans of req.answers) {
+      if (allowed && !allowed.has(ans.q)) {
+        outside += 1;
+        continue;
+      }
       let correct = false;
       try {
         correct = !!(await gradeUserAnswer(ans.q, ans.a)).bIsCorrect;
@@ -130,20 +155,25 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // 2) 마감 + 전투 기록 (한 번만)
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
-    const why = suspicious(req, nowMs - Number(battle.StartedAtMs || nowMs), corrects);
+    const why = suspicious(req, nowMs - Number(battle.StartedAtMs || nowMs), corrects, {
+      towerFloor: battle.Tower ? Number(battle.Tower) : undefined,
+      outside,
+    });
     const key = `${battle.QuizID}_${battle.Difficulty}`;
     const records = { ...(player.BattleRecords ?? {}) };
     const { record, newBest } = updateRecord(records[key], req.win, req.stats, why.length === 0, now);
     records[key] = record;
     const t = player.BattleTotals ?? {};
+    //   의심 판은 기기가 보낸 숫자(승리 · 처치 · 피해 · 피함)를 쌓지 않는다 — 판 수와 서버가 다시 매긴 답은 쌓는다 (2026-11-30, 게임 §141)
+    const trusted = why.length === 0;
     const totals = {
       Plays: Number(t.Plays ?? 0) + 1,
-      Wins: Number(t.Wins ?? 0) + (req.win ? 1 : 0),
-      Kills: Number(t.Kills ?? 0) + req.stats.Kills,
-      Damage: Number(t.Damage ?? 0) + req.stats.Damage,
+      Wins: Number(t.Wins ?? 0) + (req.win && trusted ? 1 : 0),
+      Kills: Number(t.Kills ?? 0) + (trusted ? req.stats.Kills : 0),
+      Damage: Number(t.Damage ?? 0) + (trusted ? req.stats.Damage : 0),
       Answers: Number(t.Answers ?? 0) + graded,
       Corrects: Number(t.Corrects ?? 0) + corrects,
-      Dodged: Number(t.Dodged ?? 0) + req.stats.Dodged,
+      Dodged: Number(t.Dodged ?? 0) + (trusted ? req.stats.Dodged : 0),
     };
     const summary: Record<string, unknown> = {
       Result: req.win ? 'win' : 'retreat',
@@ -302,6 +332,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     const book = await grimoireFor(me, req.pool, counts);
     console.log(
       `[FinishBattle] ${me} ${battle.BattleId} ${key} ${summary.Result} answers ${graded} corrects ${corrects} damage ${req.stats.Damage} kills ${req.stats.Kills}` +
+        ` seconds ${Math.round(req.seconds)} boss ${req.stats.BossDown ? 'down' : '-'}${outside ? ` outside ${outside}` : ''}${allowed ? '' : ' set-check-skipped'}` +
         ` plays ${record.Plays} wins ${record.Wins} best ${record.BestDamage}${why.length ? ' SUSPICIOUS ' + why.join(',') : ''}` +
         ` milk ${summary.Milk ? JSON.stringify(summary.Milk) : '-'} rewards ${(summary.Rewards as RewardLine[]).map((r) => `${r.ItemId}x${r.Count}`).join(',') || '-'}` +
         ` book ${book ? `${book.Learned}/${book.Total}` : '-'} achievements ${achievementsAdded ? 'added' : '-'}` +

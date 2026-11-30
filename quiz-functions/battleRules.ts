@@ -7,7 +7,7 @@
 //   스태미나 회복 규칙은 giftRules.ts(= recordPlayerInfo.ts)와 같다 — 저장값에 회복분을 더한 '지금' 값에서 뺀다.
 // ========================================
 import { effectiveStamina, MAX_STAMINA, REGEN_INTERVAL_MS } from './giftRules';
-import { parseDifficulty, type Difficulty } from './difficulty';
+import { parseDifficulty, questionSetId, type Difficulty } from './difficulty';
 import { parseTowerFloor } from './towerRules';
 
 export const BATTLE_STAMINA_COST = 1;
@@ -81,8 +81,27 @@ export const MAX_ANSWERS = 600;          // 한 판에 받는 답 (3분 + 보스
 export const MAX_POOL = 40;              // 마도서 칸 (한 권 · 난이도의 식 묶음)
 export const LEARN_MIN_ANSWERS = 3;      // 외운 칸: 세 번 넘게 풀고
 export const LEARN_RATE = 0.8;           //   80% 넘게 맞힘
-export const DAMAGE_PER_CORRECT_CAP = 2000;   // 맞힌 한 발이 낼 수 있는 가장 큰 피해 (40 × 암송 2 × 공명 2 × 룬 · 스킬 · 모으기 — 넉넉히)
+// 맞힌 한 발이 낼 수 있는 가장 큰 피해 (40 × 암송 2 × 공명 2 × 속성 · 날씨 · 장비 + 스킬 몫 — 넉넉히).
+//   2026-11-30 (게임 Docs §141 — 사용자: "검증 조이기"): 2000 → 800. CloudWatch 30 일 36 판의 실제 승리 판 최대가 468(동료 몫 포함)
+export const DAMAGE_PER_CORRECT_CAP = 800;
 export const ALLY_DAMAGE_PER_SECOND = 60;     // 아군이 초마다 낼 수 있는 피해 (넉넉히)
+
+// 의뢰 완료(win)를 믿는 조건 (2026-11-30, 게임 Docs §141 — 사용자: "검증 조이기"). 하나라도 어기면 의심 판 — 보상 · 경험치 · 최고 기록 없음.
+//   모든 판에 보스가 있다(waves.json boss.monster = 두루마리 골렘 — 탑 층은 체력 · 막대만 바꾼다) → 의뢰 완료 = 보스를 쓰러뜨림.
+//   보스는 처치 막대(boss.kills)가 차야 나온다 — 탑 5 층 20 · 15 층 35, 나머지 30 (stages.json floors[].boss.kills). 게임 데이터를 바꾸면 여기도 바꾼다
+export const WIN_MIN_CORRECTS = 5;     // 다시 매긴 맞힌 수 (시련의 탑 첫 돌파 TOWER_MIN_CORRECTS 와 같은 값)
+export const WIN_MIN_SECONDS = 60;     // 보통 판은 30 번째 마물이 142 초에야 나온다(waves.json) — 탑 층이 빨라도 넉넉히
+export const BOSS_KILLS = 30;
+const TOWER_BOSS_KILLS: Record<number, number> = { 5: 20, 15: 35 };
+export function bossKillsFor(towerFloor?: number): number {
+  return (towerFloor !== undefined && TOWER_BOSS_KILLS[towerFloor]) || BOSS_KILLS;
+}
+
+// 이 판의 난이도에 나올 수 있는 문제 묶음 — 단 아홉의 그 난이도 묶음 모두 (지팡이에 여러 단을 켜면 여러 단의 식이 나온다, 게임 §117).
+//   판을 연 단(QuizID)만으로 좁히지 않는다. 난이도는 막는다: '매우 어려움'으로 들어와 쉬움 문제를 풀어 보상을 받지 못하게
+export function difficultySetIds(difficulty: Difficulty): string[] {
+  return [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => questionSetId(String(n), difficulty));
+}
 
 export interface FinishAnswer {
   q: string; // 문제 번호 (교실 판과 같은 번호 — 정답률 표의 칸)
@@ -157,8 +176,16 @@ export function parseFinishRequest(body: unknown): FinishRequest | string {
 }
 
 // 맞힌 수 · 걸린 시간으로 낼 수 있는 범위를 넘는 것 (이유 목록 — 비면 괜찮음)
-export function suspicious(req: FinishRequest, elapsedMs: number, corrects: number): string[] {
+//   opt.towerFloor: 입장 때 서버가 받은 탑 층(보스 막대), opt.outside: 이 판의 문제 묶음 밖의 답 수 (§141)
+export function suspicious(req: FinishRequest, elapsedMs: number, corrects: number, opt: { towerFloor?: number; outside?: number } = {}): string[] {
   const why: string[] = [];
+  if ((opt.outside ?? 0) > 0) why.push('answers:outside-set');
+  if (req.win) {
+    if (!req.stats.BossDown) why.push('win:no-boss');
+    if (req.stats.Kills < bossKillsFor(opt.towerFloor)) why.push('win:kills<bar');
+    if (corrects < WIN_MIN_CORRECTS) why.push('win:corrects');
+    if (req.seconds < WIN_MIN_SECONDS) why.push('win:too-fast');
+  }
   if (req.seconds * 1000 > elapsedMs + 15000) why.push('seconds>elapsed');
   if (req.answers.length > req.seconds * 3 + 10) why.push('answers>time');
   if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP + req.seconds * ALLY_DAMAGE_PER_SECOND) why.push('damage>corrects');
@@ -203,7 +230,7 @@ export function updateRecord(prev: Partial<BattleRecord> | undefined, win: boole
   };
   const record: BattleRecord = {
     Plays: p.Plays + 1,
-    Wins: p.Wins + (win ? 1 : 0),
+    Wins: p.Wins + (win && trusted ? 1 : 0),   // 의심 판의 '의뢰 완료'는 세지 않는다 (2026-11-30, 게임 §141)
     BestDamage: newBest.Damage ? stats.Damage : p.BestDamage,
     BestKills: newBest.Kills ? stats.Kills : p.BestKills,
     BestChain: newBest.Chain ? stats.MaxChain : p.BestChain,

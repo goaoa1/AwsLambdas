@@ -3,6 +3,23 @@ import { DynamoDBClient as DynamoDBClient8, GetItemCommand as GetItemCommand7, U
 import { marshall as marshall7, unmarshall as unmarshall6 } from "@aws-sdk/util-dynamodb";
 import { createErrorResponse, createSuccessResponse } from "quiz-utils/idempotencyUtils";
 import { gradeUserAnswer } from "quiz-utils/gradingManager";
+import { getQuizData } from "quiz-utils/quizManager";
+
+// difficulty.ts
+var DIFFICULTIES = {
+  easy: { base: 200, timeScale: 1 },
+  normal: { base: 300, timeScale: 1 },
+  hard: { base: 400, timeScale: 2 },
+  veryhard: { base: 500, timeScale: 3 }
+};
+function parseDifficulty(v) {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(DIFFICULTIES, v) ? v : void 0;
+}
+function questionSetId(quizId, difficulty) {
+  const n = Number(quizId);
+  if (!difficulty || !Number.isInteger(n) || n < 1 || n > 9) return quizId;
+  return String(DIFFICULTIES[difficulty].base + 10 + n);
+}
 
 // questionStats.ts
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
@@ -594,8 +611,18 @@ var MAX_ANSWERS = 600;
 var MAX_POOL = 40;
 var LEARN_MIN_ANSWERS = 3;
 var LEARN_RATE = 0.8;
-var DAMAGE_PER_CORRECT_CAP = 2e3;
+var DAMAGE_PER_CORRECT_CAP = 800;
 var ALLY_DAMAGE_PER_SECOND = 60;
+var WIN_MIN_CORRECTS = 5;
+var WIN_MIN_SECONDS = 60;
+var BOSS_KILLS = 30;
+var TOWER_BOSS_KILLS = { 5: 20, 15: 35 };
+function bossKillsFor(towerFloor) {
+  return towerFloor !== void 0 && TOWER_BOSS_KILLS[towerFloor] || BOSS_KILLS;
+}
+function difficultySetIds(difficulty) {
+  return [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => questionSetId(String(n), difficulty));
+}
 var num = (v, max = 1e9) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : 0;
@@ -635,8 +662,15 @@ function parseFinishRequest(body) {
   const pool = (Array.isArray(b.Pool) ? b.Pool : []).map(qid).filter((q) => /^[0-9A-Za-z_]{1,24}$/.test(q)).slice(0, MAX_POOL);
   return { battleId, win: result === "win", seconds: num(b.Seconds, 7200), stats, answers, pool };
 }
-function suspicious(req, elapsedMs, corrects) {
+function suspicious(req, elapsedMs, corrects, opt = {}) {
   const why = [];
+  if ((opt.outside ?? 0) > 0) why.push("answers:outside-set");
+  if (req.win) {
+    if (!req.stats.BossDown) why.push("win:no-boss");
+    if (req.stats.Kills < bossKillsFor(opt.towerFloor)) why.push("win:kills<bar");
+    if (corrects < WIN_MIN_CORRECTS) why.push("win:corrects");
+    if (req.seconds < WIN_MIN_SECONDS) why.push("win:too-fast");
+  }
   if (req.seconds * 1e3 > elapsedMs + 15e3) why.push("seconds>elapsed");
   if (req.answers.length > req.seconds * 3 + 10) why.push("answers>time");
   if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP + req.seconds * ALLY_DAMAGE_PER_SECOND) why.push("damage>corrects");
@@ -662,7 +696,8 @@ function updateRecord(prev, win, stats, trusted, now) {
   };
   const record = {
     Plays: p.Plays + 1,
-    Wins: p.Wins + (win ? 1 : 0),
+    Wins: p.Wins + (win && trusted ? 1 : 0),
+    // 의심 판의 '의뢰 완료'는 세지 않는다 (2026-11-30, 게임 §141)
     BestDamage: newBest.Damage ? stats.Damage : p.BestDamage,
     BestKills: newBest.Kills ? stats.Kills : p.BestKills,
     BestChain: newBest.Chain ? stats.MaxChain : p.BestChain,
@@ -702,6 +737,19 @@ async function readPlayer(me) {
   );
   return res.Item ? unmarshall6(res.Item) : void 0;
 }
+async function allowedQuestions(difficulty) {
+  try {
+    const sets = await Promise.all(difficultySetIds(parseDifficulty(difficulty) ?? "easy").map((id) => getQuizData(id)));
+    const ids = /* @__PURE__ */ new Set();
+    for (const s of sets) {
+      for (const q of s?.QuestionIDs ?? []) ids.add(String(q));
+    }
+    return ids.size > 0 ? ids : void 0;
+  } catch (e) {
+    console.error("[FinishBattle] question sets unreadable - set check skipped", e);
+    return void 0;
+  }
+}
 async function grimoireFor(me, pool, added) {
   if (pool.length === 0) return null;
   try {
@@ -739,7 +787,13 @@ var handler = async (event) => {
     const counts = {};
     let corrects = 0;
     let graded = 0;
+    const allowed = await allowedQuestions(battle.Difficulty);
+    let outside = 0;
     for (const ans of req.answers) {
+      if (allowed && !allowed.has(ans.q)) {
+        outside += 1;
+        continue;
+      }
       let correct = false;
       try {
         correct = !!(await gradeUserAnswer(ans.q, ans.a)).bIsCorrect;
@@ -759,20 +813,24 @@ var handler = async (event) => {
     }
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
-    const why = suspicious(req, nowMs - Number(battle.StartedAtMs || nowMs), corrects);
+    const why = suspicious(req, nowMs - Number(battle.StartedAtMs || nowMs), corrects, {
+      towerFloor: battle.Tower ? Number(battle.Tower) : void 0,
+      outside
+    });
     const key2 = `${battle.QuizID}_${battle.Difficulty}`;
     const records = { ...player.BattleRecords ?? {} };
     const { record, newBest } = updateRecord(records[key2], req.win, req.stats, why.length === 0, now);
     records[key2] = record;
     const t = player.BattleTotals ?? {};
+    const trusted = why.length === 0;
     const totals = {
       Plays: Number(t.Plays ?? 0) + 1,
-      Wins: Number(t.Wins ?? 0) + (req.win ? 1 : 0),
-      Kills: Number(t.Kills ?? 0) + req.stats.Kills,
-      Damage: Number(t.Damage ?? 0) + req.stats.Damage,
+      Wins: Number(t.Wins ?? 0) + (req.win && trusted ? 1 : 0),
+      Kills: Number(t.Kills ?? 0) + (trusted ? req.stats.Kills : 0),
+      Damage: Number(t.Damage ?? 0) + (trusted ? req.stats.Damage : 0),
       Answers: Number(t.Answers ?? 0) + graded,
       Corrects: Number(t.Corrects ?? 0) + corrects,
-      Dodged: Number(t.Dodged ?? 0) + req.stats.Dodged
+      Dodged: Number(t.Dodged ?? 0) + (trusted ? req.stats.Dodged : 0)
     };
     const summary = {
       Result: req.win ? "win" : "retreat",
@@ -905,7 +963,7 @@ var handler = async (event) => {
     }
     const book = await grimoireFor(me, req.pool, counts);
     console.log(
-      `[FinishBattle] ${me} ${battle.BattleId} ${key2} ${summary.Result} answers ${graded} corrects ${corrects} damage ${req.stats.Damage} kills ${req.stats.Kills} plays ${record.Plays} wins ${record.Wins} best ${record.BestDamage}${why.length ? " SUSPICIOUS " + why.join(",") : ""} milk ${summary.Milk ? JSON.stringify(summary.Milk) : "-"} rewards ${summary.Rewards.map((r) => `${r.ItemId}x${r.Count}`).join(",") || "-"} book ${book ? `${book.Learned}/${book.Total}` : "-"} achievements ${achievementsAdded ? "added" : "-"} tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ""}`)(summary.Tower) : "-"} xp ${summary.Xp ? (({ Gained, Level, LevelUp }) => `+${Gained} Lv${Level}${LevelUp ? " UP" : ""}`)(summary.Xp) : "-"}`
+      `[FinishBattle] ${me} ${battle.BattleId} ${key2} ${summary.Result} answers ${graded} corrects ${corrects} damage ${req.stats.Damage} kills ${req.stats.Kills} seconds ${Math.round(req.seconds)} boss ${req.stats.BossDown ? "down" : "-"}${outside ? ` outside ${outside}` : ""}${allowed ? "" : " set-check-skipped"} plays ${record.Plays} wins ${record.Wins} best ${record.BestDamage}${why.length ? " SUSPICIOUS " + why.join(",") : ""} milk ${summary.Milk ? JSON.stringify(summary.Milk) : "-"} rewards ${summary.Rewards.map((r) => `${r.ItemId}x${r.Count}`).join(",") || "-"} book ${book ? `${book.Learned}/${book.Total}` : "-"} achievements ${achievementsAdded ? "added" : "-"} tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ""}`)(summary.Tower) : "-"} xp ${summary.Xp ? (({ Gained, Level, LevelUp }) => `+${Gained} Lv${Level}${LevelUp ? " UP" : ""}`)(summary.Xp) : "-"}`
     );
     return createSuccessResponse({ ...summary, Grimoire: book, Replayed: false });
   } catch (e) {
