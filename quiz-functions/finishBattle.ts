@@ -16,6 +16,7 @@
 //     + 도전과제 진행도 (PlayerStats — achievementStats.ts addFinishedBattle, 2026-11-24): 기존 도전과제 다섯 + 전투 4종
 //     + 시련의 탑 (2026-11-30 — towerRules.ts · towerStore.ts): 입장 때 적은 층(BattleSession.Tower)이면 Tower { Floor, Best, NewBest, Credits, Rewards, Floors } —
 //       의뢰 완료 · 믿을 수 있는 판이고 처음 깬 층이면 TowerBest 를 올리고 첫 돌파 보상(크레딧 · 물약 · 보스 층 장비)
+//     + 경험치 · 레벨 (2026-11-30 §134 — playerLevel.ts · skillTreeStore.ts): 믿을 수 있는 판이면 Xp { Gained, Xp, Level, LevelBefore, LevelUp, XpInto, XpNeed, Points, PointsGained }
 //   같은 BattleId 를 다시 받으면(응답을 못 받아 다시 보냄) 적어 둔 Summary 를 그대로 돌려준다 — 정답률 · 우유를 두 번 더하지 않는다.
 // ========================================
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
@@ -29,6 +30,8 @@ import { grantQuizMilk } from './quizMilk';
 import { grantBattleRewards, type RewardLine } from './gearRewards';
 import { grantTowerClear, towerStatus, type TowerResult } from './towerStore';
 import { TOWER_MIN_CORRECTS } from './towerRules';
+import { battleXp, TOWER_XP_PER_FLOOR } from './playerLevel';
+import { addXp, type XpGain } from './skillTreeStore';
 import { grimoire, parseFinishRequest, suspicious, updateRecord, type BattleRecord, type BattleSession } from './battleRules';
 
 const dynamoDBClient = new DynamoDBClient({ region: process.env.REGION });
@@ -272,6 +275,29 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
     }
 
+    // 4-4) 경험치 · 레벨 (2026-11-30 §134 — 플레이어 스킬 트리): 믿을 수 있는 판만, 시련의 탑 첫 돌파면 층 × 30 더. 실패해도 판 끝은 막지 않는다
+    if (why.length === 0) {
+      try {
+        const tower = summary.Tower as TowerResult | undefined;
+        const gained = battleXp(req.win, corrects, req.stats.Kills, true) + (tower?.NewBest ? Number(tower.Floor) * TOWER_XP_PER_FLOOR : 0);
+        const xp: XpGain = await addXp(me, gained);
+        summary.Xp = xp;
+        await dynamoDBClient
+          .send(
+            new UpdateItemCommand({
+              TableName: PLAYER_TABLE,
+              Key: marshall({ PlayerID: me }),
+              UpdateExpression: 'SET BattleSession.Summary.Xp = :xp',
+              ConditionExpression: 'BattleSession.BattleId = :id',
+              ExpressionAttributeValues: marshall({ ':xp': xp, ':id': battle.BattleId }, { removeUndefinedValues: true }),
+            })
+          )
+          .catch((e) => console.error('[FinishBattle] xp summary failed', e));
+      } catch (e) {
+        console.error('[FinishBattle] xp failed', e);
+      }
+    }
+
     // 5) 마도서 칸
     const book = await grimoireFor(me, req.pool, counts);
     console.log(
@@ -279,7 +305,8 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         ` plays ${record.Plays} wins ${record.Wins} best ${record.BestDamage}${why.length ? ' SUSPICIOUS ' + why.join(',') : ''}` +
         ` milk ${summary.Milk ? JSON.stringify(summary.Milk) : '-'} rewards ${(summary.Rewards as RewardLine[]).map((r) => `${r.ItemId}x${r.Count}`).join(',') || '-'}` +
         ` book ${book ? `${book.Learned}/${book.Total}` : '-'} achievements ${achievementsAdded ? 'added' : '-'}` +
-        ` tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }: TowerResult) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ''}`)(summary.Tower as TowerResult) : '-'}`
+        ` tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }: TowerResult) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ''}`)(summary.Tower as TowerResult) : '-'}` +
+        ` xp ${summary.Xp ? (({ Gained, Level, LevelUp }: XpGain) => `+${Gained} Lv${Level}${LevelUp ? ' UP' : ''}`)(summary.Xp as XpGain) : '-'}`
     );
     return createSuccessResponse({ ...summary, Grimoire: book, Replayed: false });
   } catch (e) {
