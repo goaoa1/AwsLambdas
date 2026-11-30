@@ -14,6 +14,8 @@
 //     5) 마도서 칸: Pool 의 문제마다 외웠는지(세 번 넘게 풀고 80% 넘게 맞힘) · 이번 판으로 새로 외운 식
 //     + 의뢰 완료면 장비 · 스킬 책 보상 (gearRewards.ts — 2026-11-25 장비 · 스킬 G1, Docs/장비_스킬_계획.md §2-3) → Rewards [{ ItemId, Name, Kind, Count }]
 //     + 도전과제 진행도 (PlayerStats — achievementStats.ts addFinishedBattle, 2026-11-24): 기존 도전과제 다섯 + 전투 4종
+//     + 시련의 탑 (2026-11-30 — towerRules.ts · towerStore.ts): 입장 때 적은 층(BattleSession.Tower)이면 Tower { Floor, Best, NewBest, Credits, Rewards, Floors } —
+//       의뢰 완료 · 믿을 수 있는 판이고 처음 깬 층이면 TowerBest 를 올리고 첫 돌파 보상(크레딧 · 물약 · 보스 층 장비)
 //   같은 BattleId 를 다시 받으면(응답을 못 받아 다시 보냄) 적어 둔 Summary 를 그대로 돌려준다 — 정답률 · 우유를 두 번 더하지 않는다.
 // ========================================
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
@@ -25,6 +27,8 @@ import { addCounts, readStats, timedMs } from './questionStats';
 import { addFinishedBattle } from './achievementStats';
 import { grantQuizMilk } from './quizMilk';
 import { grantBattleRewards, type RewardLine } from './gearRewards';
+import { grantTowerClear, towerStatus, type TowerResult } from './towerStore';
+import { TOWER_MIN_CORRECTS } from './towerRules';
 import { grimoire, parseFinishRequest, suspicious, updateRecord, type BattleRecord, type BattleSession } from './battleRules';
 
 const dynamoDBClient = new DynamoDBClient({ region: process.env.REGION });
@@ -245,13 +249,37 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
     }
 
+    // 4-3) 시련의 탑 (2026-11-30, 사용자: 첫 돌파 보상 · 계정 기록 "배포") — 입장 때 서버가 받은 층만. 실패해도 판 끝은 막지 않는다
+    if (battle.Tower) {
+      try {
+        //   첫 돌파로 세는 판: 의뢰 완료 · 믿을 수 있는 판 · 보스를 쓰러뜨림 · 다시 매긴 맞힌 수 TOWER_MIN_CORRECTS 이상
+        const towerWin = req.win && why.length === 0 && req.stats.BossDown && corrects >= TOWER_MIN_CORRECTS;
+        const tower: TowerResult = towerWin ? await grantTowerClear(me, Number(battle.Tower), now) : await towerStatus(me, Number(battle.Tower));
+        summary.Tower = tower;
+        await dynamoDBClient
+          .send(
+            new UpdateItemCommand({
+              TableName: PLAYER_TABLE,
+              Key: marshall({ PlayerID: me }),
+              UpdateExpression: 'SET BattleSession.Summary.Tower = :tw',
+              ConditionExpression: 'BattleSession.BattleId = :id',
+              ExpressionAttributeValues: marshall({ ':tw': tower, ':id': battle.BattleId }, { removeUndefinedValues: true }),
+            })
+          )
+          .catch((e) => console.error('[FinishBattle] tower summary failed', e));
+      } catch (e) {
+        console.error('[FinishBattle] tower failed', e);
+      }
+    }
+
     // 5) 마도서 칸
     const book = await grimoireFor(me, req.pool, counts);
     console.log(
       `[FinishBattle] ${me} ${battle.BattleId} ${key} ${summary.Result} answers ${graded} corrects ${corrects} damage ${req.stats.Damage} kills ${req.stats.Kills}` +
         ` plays ${record.Plays} wins ${record.Wins} best ${record.BestDamage}${why.length ? ' SUSPICIOUS ' + why.join(',') : ''}` +
         ` milk ${summary.Milk ? JSON.stringify(summary.Milk) : '-'} rewards ${(summary.Rewards as RewardLine[]).map((r) => `${r.ItemId}x${r.Count}`).join(',') || '-'}` +
-        ` book ${book ? `${book.Learned}/${book.Total}` : '-'} achievements ${achievementsAdded ? 'added' : '-'}`
+        ` book ${book ? `${book.Learned}/${book.Total}` : '-'} achievements ${achievementsAdded ? 'added' : '-'}` +
+        ` tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }: TowerResult) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ''}`)(summary.Tower as TowerResult) : '-'}`
     );
     return createSuccessResponse({ ...summary, Grimoire: book, Replayed: false });
   } catch (e) {

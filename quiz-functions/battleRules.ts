@@ -8,6 +8,7 @@
 // ========================================
 import { effectiveStamina, MAX_STAMINA, REGEN_INTERVAL_MS } from './giftRules';
 import { parseDifficulty, type Difficulty } from './difficulty';
+import { parseTowerFloor } from './towerRules';
 
 export const BATTLE_STAMINA_COST = 1;
 
@@ -15,6 +16,7 @@ export interface BattleStartRequest {
   quizId: string;
   difficulty: Difficulty;
   requestId: string;
+  towerFloor?: number; // 시련의 탑 층 (2026-11-30 §133-1) — 없으면 자유 전투
 }
 
 // 전투 판은 단 퀴즈(1~9 = 11~19단)만. 난이도가 없거나 모르면 쉬움 (기기 UBattleRoundSubsystem::BeginRound 와 같음)
@@ -25,7 +27,9 @@ export function parseStartRequest(body: unknown): BattleStartRequest | string {
   if (!/^[1-9]$/.test(quizId)) return 'Bad QuizID';
   const requestId = typeof b.RequestId === 'string' ? b.RequestId : '';
   if (!/^[A-Za-z0-9-]{8,64}$/.test(requestId)) return 'Bad RequestId';
-  return { quizId, difficulty: parseDifficulty(b.Difficulty) ?? 'easy', requestId };
+  // 시련의 탑 (2026-11-30): 1 ~ TOWER_FLOORS 정수만 — 열렸는지(깬 층 + 1 까지)는 start-battle 이 기록을 읽고 본다
+  const towerFloor = parseTowerFloor(b.TowerFloor);
+  return { quizId, difficulty: parseDifficulty(b.Difficulty) ?? 'easy', requestId, ...(towerFloor ? { towerFloor } : {}) };
 }
 
 export interface StaminaPlan {
@@ -63,6 +67,7 @@ export interface BattleSession {
   StartedAtMs: number;
   Status: 'Active' | 'Finished';
   Cost: number;
+  Tower?: number;                      // 시련의 탑 층 (2026-11-30 — 입장 때 열린 층이었을 때만, 끝은 이 층으로만 셈)
   FinishedAt?: string;
   Summary?: Record<string, unknown>;   // 끝낸 결과 (같은 끝을 다시 받으면 그대로 돌려준다)
 }

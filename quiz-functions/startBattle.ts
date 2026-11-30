@@ -1,9 +1,10 @@
 // ========================================
 // startBattle.ts - POST /start-battle (전투 판 입장, 전투 개편 S7a, 2026-11-24)
 //   사용자: "전투 입장 로직부터 짜자"
-//   요청 { QuizID: "1"~"9", Difficulty?: easy|normal|hard|veryhard, RequestId: 기기가 입장마다 만든 uuid }
-//   → 200 { Battle: { BattleId, QuizID, Difficulty, CharacterId, StartedAt, StartedAtMs, Cost },
-//           Stamina, MaxStamina, LastStaminaUpdateAt, NextStaminaAt, Replayed }
+//   요청 { QuizID: "1"~"9", Difficulty?: easy|normal|hard|veryhard, RequestId: 기기가 입장마다 만든 uuid, TowerFloor?: 1~15 }
+//   → 200 { Battle: { BattleId, QuizID, Difficulty, CharacterId, StartedAt, StartedAtMs, Cost, Tower },
+//           Stamina, MaxStamina, LastStaminaUpdateAt, NextStaminaAt, Replayed, TowerBest }
+//   시련의 탑 (2026-11-30 — towerRules.ts): TowerFloor 가 열린 층(깬 층 + 1 까지)이면 Battle.Tower 에 적는다 — 아니면 null(보통 판으로, 기기는 TowerBest 로 맞춘다)
 //   → 409 { Reason: 'NoStamina', Stamina, MaxStamina, NextStaminaAt }  (스태미나 모자람 — 기기는 물약 창을 연다)
 //   → 409 { Reason: 'Busy' }  (같은 때 다른 요청이 스태미나를 계속 바꿈 — 드묾)
 //   → 400 잘못된 요청 / 404 플레이어 없음
@@ -24,6 +25,7 @@ import {
   planStamina,
   type BattleSession,
 } from './battleRules';
+import { towerOpen } from './towerRules';
 
 const dynamoDBClient = new DynamoDBClient({ region: process.env.REGION });
 const PLAYER_TABLE = 'PlayerResources';
@@ -46,6 +48,7 @@ function publicBattle(b: BattleSession) {
     StartedAt: b.StartedAt,
     StartedAtMs: b.StartedAtMs,
     Cost: b.Cost,
+    Tower: b.Tower ?? null,
   };
 }
 
@@ -68,7 +71,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         new GetItemCommand({
           TableName: PLAYER_TABLE,
           Key: marshall({ PlayerID: me }),
-          ProjectionExpression: 'PlayerID, Stamina, LastStaminaUpdateAt, SelectedCharacterId, BattleSession',
+          ProjectionExpression: 'PlayerID, Stamina, LastStaminaUpdateAt, SelectedCharacterId, BattleSession, TowerBest',
           ConsistentRead: true,
         })
       );
@@ -78,7 +81,9 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         LastStaminaUpdateAt?: number;
         SelectedCharacterId?: string;
         BattleSession?: BattleSession;
+        TowerBest?: number;
       };
+      const towerBest = Math.max(0, Math.floor(Number(player.TowerBest) || 0));
       const nowMs = Date.now();
       const stored = player.Stamina === undefined ? MAX_STAMINA : Number(player.Stamina);
       const lastClock = player.LastStaminaUpdateAt === undefined ? undefined : Number(player.LastStaminaUpdateAt);
@@ -95,6 +100,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
           LastStaminaUpdateAt: plan.clock ?? null,
           NextStaminaAt: plan.clock !== undefined ? plan.clock + REGEN_INTERVAL_MS : null,
           Replayed: true,
+          TowerBest: towerBest,
         });
       }
 
@@ -110,6 +116,11 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
 
       const now = new Date(nowMs).toISOString();
+      // 시련의 탑: 열린 층(깬 층 + 1 까지)만 판에 적는다 — 건너뛴 층이면 보통 판으로(끝에서 기록 · 보상 없음)
+      const tower = req.towerFloor !== undefined && towerOpen(req.towerFloor, towerBest) ? req.towerFloor : undefined;
+      if (req.towerFloor !== undefined && tower === undefined) {
+        console.log(`[StartBattle] ${me} tower floor ${req.towerFloor} not open (best ${towerBest}) - plain battle`);
+      }
       const battle: BattleSession = {
         BattleId: randomUUID(),
         RequestId: req.requestId,
@@ -120,6 +131,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         StartedAtMs: nowMs,
         Status: 'Active',
         Cost: BATTLE_STAMINA_COST,
+        ...(tower !== undefined ? { Tower: tower } : {}),
       };
 
       // 읽은 뒤 다른 요청(물약 · 선물 · 교실 판 시작 · 회복 저장)이 스태미나를 바꿨으면 실패 → 다시 읽어 계산
@@ -159,7 +171,8 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
 
       console.log(
-        `[StartBattle] ${me} battle ${battle.BattleId} quiz ${battle.QuizID} ${battle.Difficulty} char ${battle.CharacterId ?? '-'} stamina ${plan.before} -> ${plan.after}`
+        `[StartBattle] ${me} battle ${battle.BattleId} quiz ${battle.QuizID} ${battle.Difficulty} char ${battle.CharacterId ?? '-'} stamina ${plan.before} -> ${plan.after}` +
+          ` tower ${battle.Tower ?? '-'} (best ${towerBest})`
       );
       return createSuccessResponse({
         Battle: publicBattle(battle),
@@ -168,6 +181,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         LastStaminaUpdateAt: plan.clock ?? null,
         NextStaminaAt: plan.nextAt ?? null,
         Replayed: false,
+        TowerBest: towerBest,
       });
     }
     return createErrorResponse(409, 'Busy', { Reason: 'Busy' });
