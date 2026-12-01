@@ -157,6 +157,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     const now = new Date(nowMs).toISOString();
     const why = suspicious(req, nowMs - Number(battle.StartedAtMs || nowMs), corrects, {
       towerFloor: battle.Tower ? Number(battle.Tower) : undefined,
+      storyStage: typeof battle.Story === 'string' ? battle.Story : undefined,   // 이야기 판 (2026-12-01 게임 §146-1)
       outside,
     });
     const key = `${battle.QuizID}_${battle.Difficulty}`;

@@ -1,7 +1,8 @@
 // ========================================
 // startBattle.ts - POST /start-battle (전투 판 입장, 전투 개편 S7a, 2026-11-24)
 //   사용자: "전투 입장 로직부터 짜자"
-//   요청 { QuizID: "1"~"9", Difficulty?: easy|normal|hard|veryhard, RequestId: 기기가 입장마다 만든 uuid, TowerFloor?: 1~15 }
+//   요청 { QuizID: "1"~"9", Difficulty?: easy|normal|hard|veryhard, RequestId: 기기가 입장마다 만든 uuid, TowerFloor?: 1~15, StoryStage?: battleRules STORY_STAGES 이름 }
+//   이야기 판 (2026-12-01 게임 §146-1): StoryStage 를 Battle.Story 에 적고, 끝(finish-battle)은 그 판의 처치 막대 · 보스 없음 · 가장 짧은 시간으로 의뢰 완료를 본다
 //   → 200 { Battle: { BattleId, QuizID, Difficulty, CharacterId, StartedAt, StartedAtMs, Cost, Tower },
 //           Stamina, MaxStamina, LastStaminaUpdateAt, NextStaminaAt, Replayed, TowerBest }
 //   시련의 탑 (2026-11-30 — towerRules.ts): TowerFloor 가 열린 층(깬 층 + 1 까지)이면 Battle.Tower 에 적는다 — 아니면 null(보통 판으로, 기기는 TowerBest 로 맞춘다)
@@ -49,6 +50,7 @@ function publicBattle(b: BattleSession) {
     StartedAtMs: b.StartedAtMs,
     Cost: b.Cost,
     Tower: b.Tower ?? null,
+    Story: b.Story ?? null,   // 이야기 판 (2026-12-01) — 기기 로그로 서버가 받았는지 본다
   };
 }
 
@@ -132,6 +134,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         Status: 'Active',
         Cost: BATTLE_STAMINA_COST,
         ...(tower !== undefined ? { Tower: tower } : {}),
+        ...(req.storyStage !== undefined ? { Story: req.storyStage } : {}),   // 이야기 판 (2026-12-01 게임 §146-1)
       };
 
       // 읽은 뒤 다른 요청(물약 · 선물 · 교실 판 시작 · 회복 저장)이 스태미나를 바꿨으면 실패 → 다시 읽어 계산
@@ -172,7 +175,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
 
       console.log(
         `[StartBattle] ${me} battle ${battle.BattleId} quiz ${battle.QuizID} ${battle.Difficulty} char ${battle.CharacterId ?? '-'} stamina ${plan.before} -> ${plan.after}` +
-          ` tower ${battle.Tower ?? '-'} (best ${towerBest})`
+          ` tower ${battle.Tower ?? '-'} (best ${towerBest}) story ${battle.Story ?? '-'}`
       );
       return createSuccessResponse({
         Battle: publicBattle(battle),

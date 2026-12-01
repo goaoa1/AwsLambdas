@@ -17,6 +17,25 @@ export interface BattleStartRequest {
   difficulty: Difficulty;
   requestId: string;
   towerFloor?: number; // 시련의 탑 층 (2026-11-30 §133-1) — 없으면 자유 전투
+  storyStage?: string; // 새 이야기의 전투 줄 (2026-12-01 게임 §146-1) — STORY_STAGES 에 있는 이름만
+}
+
+// 새 이야기의 이야기 판 (2026-12-01, 게임 Docs/퀴즈맵_전투_개편_계획.md §146-1 — 사용자: "1 2 두개하고" = 이야기 판 승리도 보상 받게).
+//   게임 Content/Battle/Data/stages.json "story" 와 같은 값 — 게임 데이터를 바꾸면 여기도 바꾸고 다시 배포한다.
+//   보스가 없는 판은 처치 막대(kills)를 채우면 의뢰 완료. minSeconds = 막대 × 2 초 (보통 판 30 마리 ↔ 60 초와 같은 비).
+//   떼의 at 은 바닥이 아니다 — 전장이 비면 다음 마물이 바로 온다(잘 풀수록 빨라짐): 2026-12-01 PIE 실제 판 p1_dike 9 마리 33 초
+export interface StoryStageRule {
+  kills: number;
+  boss: boolean;
+  minSeconds: number;
+}
+export const STORY_STAGES: Record<string, StoryStageRule> = {
+  p1_dike: { kills: 9, boss: false, minSeconds: 18 },    // 1화 북쪽 둑
+  p1_gate: { kills: 12, boss: false, minSeconds: 24 },   // 4화 북문 앞
+  p1_field: { kills: 12, boss: false, minSeconds: 24 },  // 5화 북쪽 들판
+};
+export function parseStoryStage(v: unknown): string | undefined {
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(STORY_STAGES, v) ? v : undefined;
 }
 
 // 전투 판은 단 퀴즈(1~9 = 11~19단)만. 난이도가 없거나 모르면 쉬움 (기기 UBattleRoundSubsystem::BeginRound 와 같음)
@@ -29,7 +48,9 @@ export function parseStartRequest(body: unknown): BattleStartRequest | string {
   if (!/^[A-Za-z0-9-]{8,64}$/.test(requestId)) return 'Bad RequestId';
   // 시련의 탑 (2026-11-30): 1 ~ TOWER_FLOORS 정수만 — 열렸는지(깬 층 + 1 까지)는 start-battle 이 기록을 읽고 본다
   const towerFloor = parseTowerFloor(b.TowerFloor);
-  return { quizId, difficulty: parseDifficulty(b.Difficulty) ?? 'easy', requestId, ...(towerFloor ? { towerFloor } : {}) };
+  // 이야기 판 (2026-12-01): 모르는 이름은 보통 판으로 (탑 층과 함께 오면 탑이 먼저 — 기기는 둘을 같이 보내지 않는다)
+  const storyStage = towerFloor ? undefined : parseStoryStage(b.StoryStage);
+  return { quizId, difficulty: parseDifficulty(b.Difficulty) ?? 'easy', requestId, ...(towerFloor ? { towerFloor } : {}), ...(storyStage ? { storyStage } : {}) };
 }
 
 export interface StaminaPlan {
@@ -68,6 +89,7 @@ export interface BattleSession {
   Status: 'Active' | 'Finished';
   Cost: number;
   Tower?: number;                      // 시련의 탑 층 (2026-11-30 — 입장 때 열린 층이었을 때만, 끝은 이 층으로만 셈)
+  Story?: string;                      // 이야기 판 (2026-12-01 — 입장 때 받은 이름, 끝은 이 판의 막대 · 보스 규칙으로 셈)
   FinishedAt?: string;
   Summary?: Record<string, unknown>;   // 끝낸 결과 (같은 끝을 다시 받으면 그대로 돌려준다)
 }
@@ -176,15 +198,17 @@ export function parseFinishRequest(body: unknown): FinishRequest | string {
 }
 
 // 맞힌 수 · 걸린 시간으로 낼 수 있는 범위를 넘는 것 (이유 목록 — 비면 괜찮음)
-//   opt.towerFloor: 입장 때 서버가 받은 탑 층(보스 막대), opt.outside: 이 판의 문제 묶음 밖의 답 수 (§141)
-export function suspicious(req: FinishRequest, elapsedMs: number, corrects: number, opt: { towerFloor?: number; outside?: number } = {}): string[] {
+//   opt.towerFloor: 입장 때 서버가 받은 탑 층(보스 막대), opt.storyStage: 입장 때 받은 이야기 판, opt.outside: 이 판의 문제 묶음 밖의 답 수 (§141)
+export function suspicious(req: FinishRequest, elapsedMs: number, corrects: number, opt: { towerFloor?: number; storyStage?: string; outside?: number } = {}): string[] {
   const why: string[] = [];
   if ((opt.outside ?? 0) > 0) why.push('answers:outside-set');
   if (req.win) {
-    if (!req.stats.BossDown) why.push('win:no-boss');
-    if (req.stats.Kills < bossKillsFor(opt.towerFloor)) why.push('win:kills<bar');
+    // 이야기 판(2026-12-01): 그 판의 막대 · 보스 · 가장 짧은 시간. 나머지(맞힌 수 · 피해 · 시간 범위)는 보통 판과 같다
+    const story = opt.storyStage !== undefined ? STORY_STAGES[opt.storyStage] : undefined;
+    if ((story ? story.boss : true) && !req.stats.BossDown) why.push('win:no-boss');
+    if (req.stats.Kills < (story ? story.kills : bossKillsFor(opt.towerFloor))) why.push('win:kills<bar');
     if (corrects < WIN_MIN_CORRECTS) why.push('win:corrects');
-    if (req.seconds < WIN_MIN_SECONDS) why.push('win:too-fast');
+    if (req.seconds < (story ? story.minSeconds : WIN_MIN_SECONDS)) why.push('win:too-fast');
   }
   if (req.seconds * 1000 > elapsedMs + 15000) why.push('seconds>elapsed');
   if (req.answers.length > req.seconds * 3 + 10) why.push('answers>time');
