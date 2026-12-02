@@ -20,7 +20,7 @@ const STAGE = 'stage_1';
 const AUTHORIZER_ID = 'lu3670';
 const AUTH_SCOPES = ['openid', 'aws.cognito.signin.user.admin'];
 const TEMPLATE_FUNCTION = 'SelectCharacter';
-const RUNTIME = 'nodejs22.x';
+const RUNTIME = 'nodejs24.x';   // 2026-12-02 Node.js 22 지원 종료(2027-05-30) 대응 — TimesTable Docs/AWS_Lambda_런타임_업그레이드.md
 const ROLE_NAME = 'TT_DuelLambdaRole';
 const DRY = process.argv.includes('--dry');
 
