@@ -1,7 +1,7 @@
 // ========================================
 // gearCatalog.ts - 전투 장비 · 스킬 책 (장비 · 스킬 G1, 2026-11-25 — 게임 저장소 Docs/장비_스킬_계획.md). 숫자는 이 파일만 고친다.
 //   사용자: "캐릭터 장비 시스템 구축 / 캐릭터 스킬 시스템 구축 / 둘 다 하자"
-//     장비 = 무기 · 방어구 · 장신구 3칸(캐릭터마다), 얻기 = 전투 보상 + 상점(크레딧), 강화 없음(자리만)
+//     장비 = 무기 · 방어구 · 장신구 3칸(캐릭터마다), 얻기 = 전투 보상 + 상점(크레딧), 강화 없음(자리만) → 2026-12-04 무기 강화(강화석, 아래 STONE_ID)
 //     스킬 = 캐릭터마다 자기 스킬 레벨업(1 ~ 5), 올리는 것 = 전투 보상 '스킬 책'
 //   보관: PlayerResources.Items(물약과 같은 맵 — 개수), EquippedGear { "Char_001#Weapon": ItemId }, SkillLevels { Char_001: 2 }
 //   능력은 전투(기기)가 쓴다: Power = 주문 위력(한 발 × (1 + Power)), Hp = 체력 +, Guard = 받는 피해 × (1 − Guard),
@@ -28,7 +28,7 @@ export interface GearDef {
   Desc: string;
   Stats: GearStats;
   Price: number; // 크레딧. 0 이면 상점에서 팔지 않음 (전투에서만)
-  Level: number; // 강화 자리 (지금은 늘 0 — 강화 없음, 사용자 2026-11-25)
+  Level: number; // 강화 자리 — 목록에서는 늘 0. 플레이어의 단계는 PlayerResources.GearLevels (무기 강화 2026-12-04, 아래 STONE_ID)
 }
 
 // 'Player' = 전투의 플레이어 아바타 (2026-11-27 — 게임 Docs/퀴즈맵_전투_개편_계획.md §89, 사용자: "플레이어 아바타를 … 숄더뷰로" · "메뉴에서 캐릭터 고르는 부분을 없앤다"):
@@ -47,7 +47,8 @@ export const BOOKS_TO_LEVEL = [0, 0, 1, 2, 3, 4];
 // 공격 스킬 셋 (2026-11-27 — 게임 저장소 Docs/퀴즈맵_전투_개편_계획.md §88, 사용자: "모으기 기능을 없애고 스킬 버튼을 만들자 … 스킬은 최대 3개까지 장착할 수 있다"
 //   · 고른 것: 새 공격 스킬 여섯 · 서버에 저장 · 레벨은 지금 없앰). 스킬의 숫자(마력 · 세기)는 게임 waves.json skills — 서버는 아이디와 장착 수만 본다.
 //   보관: PlayerResources.SkillLoadout { Char_001: ["barrage", "lance", "chain"] } (차례 = 전투 단추 차례). 없는 캐릭터는 DEFAULT_SKILLS
-export const SKILL_IDS = ['blast', 'chain', 'lance', 'barrage', 'meteor', 'frost'];
+// 2026-12-03 (게임 Docs §161 — 사용자: "아군 버프 기술 추가"): rally 투지 · shield 수호막 (버프 — 숫자는 waves.json skills)
+export const SKILL_IDS = ['blast', 'chain', 'lance', 'barrage', 'meteor', 'frost', 'rally', 'shield'];
 export const MAX_SKILLS = 3;
 // 고른 적이 없을 때 (게임 waves.json skill_loadout.default 와 같게)
 export const DEFAULT_SKILLS: Record<string, string[]> = {
@@ -79,6 +80,39 @@ export const REWARD_BY_DIFFICULTY: Record<string, { BookChance: number; ExtraBoo
   veryhard: { BookChance: 0, ExtraBookChance: 0, GearChance: 0.4 },
 };
 export const BOSS_GEAR_BONUS = 0.1; // 보스를 쓰러뜨렸으면 장비 확률 +10%p
+
+// 무기 강화 (2026-12-04 — 게임 저장소 Docs/장비_스킬_계획.md §11 · Docs/퀴즈맵_전투_개편_계획.md §171,
+//   사용자: "무기 강화 기능 필요." → 재료 "강화석으로"). 늘 성공 — 실패 · 단계 떨어짐 없음.
+//   강화는 무기 종류마다(계정) +0 → +MAX_UPGRADE — 같은 무기를 낀 캐릭터 모두에게. 단계마다 Power + UPGRADE_POWER_PER_LEVEL
+//   보관: PlayerResources.GearLevels { Gear_W_Oak: 3 }, 강화석은 Items[STONE_ID] (물약 · 장비와 같은 개수 맵 — 99 까지)
+//   얻기: 전투 의뢰 완료(믿을 수 있는 판)마다 STONES_BY_DIFFICULTY, 나올 장비를 이미 다 가졌으면 STONES_FOR_FULL_GEAR 더 (예전 스킬 책 자리)
+export const STONE_ID = 'Mat_EnhanceStone';
+export const STONE_NAME = '강화석';
+export const UPGRADABLE_SLOTS: GearSlot[] = ['Weapon'];
+export const MAX_UPGRADE = 10;
+export const UPGRADE_POWER_PER_LEVEL = 0.03; // +3%p 씩 (참나무 지팡이 +20% → +10 이면 +50%)
+// [단계] = 그 단계로 올리는 데 드는 강화석 (+1 1 · +2 1 · +3 2 · +4 2 · +5 3 · +6 3 · +7 4 · +8 4 · +9 5 · +10 5 — 모두 30)
+export const STONES_TO_UPGRADE = [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5];
+export const STONES_BY_DIFFICULTY: Record<string, number> = { easy: 1, normal: 2, hard: 3, veryhard: 4 };
+export const STONES_FOR_FULL_GEAR = 2;
+
+export function canUpgrade(g: GearDef | undefined): boolean {
+  return !!g && UPGRADABLE_SLOTS.includes(g.Slot);
+}
+/** 저장된 단계 (0 ~ MAX_UPGRADE, 강화할 수 없는 장비는 늘 0) */
+export function upgradeLevel(levels: Record<string, number>, itemId: string): number {
+  if (!canUpgrade(findGear(itemId))) return 0;
+  return Math.max(0, Math.min(MAX_UPGRADE, Math.floor(Number(levels[itemId]) || 0)));
+}
+/** 지금 단계에서 한 단계 올리는 데 드는 강화석 (가장 높으면 −1) */
+export function stonesToUpgrade(level: number): number {
+  return level >= MAX_UPGRADE ? -1 : STONES_TO_UPGRADE[level + 1] ?? level + 1;
+}
+/** 그 단계의 능력 (무기: Power + 단계 × UPGRADE_POWER_PER_LEVEL, 소수 둘째 자리까지) */
+export function upgradedStats(g: GearDef, level: number): GearStats {
+  if (!canUpgrade(g) || level <= 0) return { ...g.Stats };
+  return { ...g.Stats, Power: Math.round(((g.Stats.Power ?? 0) + level * UPGRADE_POWER_PER_LEVEL) * 100) / 100 };
+}
 // 권(단)에 따라 나오는 등급의 비율 — 단 = 10 + QuizID
 export function rarityWeights(volume: number): Record<GearRarity, number> {
   if (volume >= 17) return { Common: 0.4, Rare: 0.4, Epic: 0.2 };
@@ -99,4 +133,4 @@ export function isSlot(s: unknown): s is GearSlot {
   return typeof s === 'string' && (SLOTS as string[]).includes(s);
 }
 export const gearKey = (characterId: string, slot: GearSlot) => `${characterId}#${slot}`;
-export const ITEM_DISPLAY_NAME = (id: string) => (id === BOOK_ID ? BOOK_NAME : findGear(id)?.Name ?? id);
+export const ITEM_DISPLAY_NAME = (id: string) => (id === BOOK_ID ? BOOK_NAME : id === STONE_ID ? STONE_NAME : findGear(id)?.Name ?? id);

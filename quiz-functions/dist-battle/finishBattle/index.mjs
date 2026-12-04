@@ -1,6 +1,6 @@
 // finishBattle.ts
-import { DynamoDBClient as DynamoDBClient8, GetItemCommand as GetItemCommand7, UpdateItemCommand as UpdateItemCommand8 } from "@aws-sdk/client-dynamodb";
-import { marshall as marshall7, unmarshall as unmarshall6 } from "@aws-sdk/util-dynamodb";
+import { DynamoDBClient as DynamoDBClient9, GetItemCommand as GetItemCommand7, UpdateItemCommand as UpdateItemCommand9 } from "@aws-sdk/client-dynamodb";
+import { marshall as marshall8, unmarshall as unmarshall7 } from "@aws-sdk/util-dynamodb";
 import { createErrorResponse, createSuccessResponse } from "quiz-utils/idempotencyUtils";
 import { gradeUserAnswer } from "quiz-utils/gradingManager";
 import { getQuizData } from "quiz-utils/quizManager";
@@ -209,6 +209,10 @@ var REWARD_BY_DIFFICULTY = {
   veryhard: { BookChance: 0, ExtraBookChance: 0, GearChance: 0.4 }
 };
 var BOSS_GEAR_BONUS = 0.1;
+var STONE_ID = "Mat_EnhanceStone";
+var STONE_NAME = "\uAC15\uD654\uC11D";
+var STONES_BY_DIFFICULTY = { easy: 1, normal: 2, hard: 3, veryhard: 4 };
+var STONES_FOR_FULL_GEAR = 2;
 function rarityWeights(volume) {
   if (volume >= 17) return { Common: 0.4, Rare: 0.4, Epic: 0.2 };
   if (volume >= 14) return { Common: 0.7, Rare: 0.3, Epic: 0 };
@@ -217,10 +221,6 @@ function rarityWeights(volume) {
 function findGear(id) {
   return id ? GEAR.find((g) => g.ItemId === id) : void 0;
 }
-
-// inventoryStore.ts
-import { DynamoDBClient as DynamoDBClient4, GetItemCommand as GetItemCommand4, UpdateItemCommand as UpdateItemCommand4 } from "@aws-sdk/client-dynamodb";
-import { marshall as marshall3, unmarshall as unmarshall3 } from "@aws-sdk/util-dynamodb";
 
 // itemCatalog.ts
 var MAX_ITEM_COUNT = 99;
@@ -232,6 +232,10 @@ var ITEMS = [
 function findItem(id) {
   return id ? ITEMS.find((i) => i.ItemId === id) : void 0;
 }
+
+// inventoryStore.ts
+import { DynamoDBClient as DynamoDBClient4, GetItemCommand as GetItemCommand4, UpdateItemCommand as UpdateItemCommand4 } from "@aws-sdk/client-dynamodb";
+import { marshall as marshall3, unmarshall as unmarshall3 } from "@aws-sdk/util-dynamodb";
 
 // giftRules.ts
 var MAX_STAMINA = 10;
@@ -308,6 +312,7 @@ var client4 = new DynamoDBClient5({ region: process.env.REGION || process.env.AW
 function rollBattleRewards(difficulty, quizId, bossDown, current, rnd = Math.random) {
   const cfg = REWARD_BY_DIFFICULTY[difficulty] ?? REWARD_BY_DIFFICULTY.normal;
   let books = 0;
+  let stones = STONES_BY_DIFFICULTY[difficulty] ?? STONES_BY_DIFFICULTY.normal;
   if (rnd() < cfg.BookChance) books++;
   if (cfg.ExtraBookChance > 0 && rnd() < cfg.ExtraBookChance) books++;
   let gearId;
@@ -327,7 +332,7 @@ function rollBattleRewards(difficulty, quizId, bossDown, current, rnd = Math.ran
     let pool = GEAR.filter((g) => g.Rarity === rarity && notFull(g.ItemId));
     if (!pool.length) pool = GEAR.filter((g) => w[g.Rarity] > 0 && notFull(g.ItemId));
     if (pool.length) gearId = pool[Math.min(pool.length - 1, Math.floor(rnd() * pool.length))].ItemId;
-    else books++;
+    else stones += STONES_FOR_FULL_GEAR;
   }
   const grants = {};
   const lines = [];
@@ -341,6 +346,11 @@ function rollBattleRewards(difficulty, quizId, bossDown, current, rnd = Math.ran
   if (bookGrant > 0) {
     grants[BOOK_ID] = bookGrant;
     lines.push({ ItemId: BOOK_ID, Name: BOOK_NAME, Kind: "Book", Count: bookGrant });
+  }
+  const stoneGrant = Math.min(stones, Math.max(0, MAX_ITEM_COUNT - (current[STONE_ID] ?? 0)));
+  if (stoneGrant > 0) {
+    grants[STONE_ID] = stoneGrant;
+    lines.push({ ItemId: STONE_ID, Name: STONE_NAME, Kind: "Stone", Count: stoneGrant });
   }
   return { grants, lines };
 }
@@ -606,7 +616,102 @@ async function addXp(playerId, gained) {
   };
 }
 
+// allyLevel.ts
+import { DynamoDBClient as DynamoDBClient8, UpdateItemCommand as UpdateItemCommand8 } from "@aws-sdk/client-dynamodb";
+import { marshall as marshall7, unmarshall as unmarshall6 } from "@aws-sdk/util-dynamodb";
+var ALLY_IDS = ["Char_001", "Char_002", "Char_003", "Char_004"];
+var ALLY_MAX_LEVEL = 30;
+var ALLY_POWER_PER_LEVEL_CAP = 0.06;
+var PLAYER_TABLE4 = "PlayerResources";
+var client7 = new DynamoDBClient8({ region: process.env.REGION || process.env.AWS_REGION });
+function isAllyId(v) {
+  return typeof v === "string" && ALLY_IDS.includes(v);
+}
+function allyXpToNext(level) {
+  return 60 + 40 * level;
+}
+function allyLevelInfo(xpRaw) {
+  const xp = Math.max(0, Math.floor(Number(xpRaw) || 0));
+  let level = 1;
+  let left = xp;
+  while (level < ALLY_MAX_LEVEL && left >= allyXpToNext(level)) {
+    left -= allyXpToNext(level);
+    level++;
+  }
+  const max = level >= ALLY_MAX_LEVEL;
+  return { Level: level, Xp: xp, Into: max ? 0 : left, Need: max ? 0 : allyXpToNext(level) };
+}
+function cleanAllyXp(raw) {
+  const m = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const id of ALLY_IDS) out[id] = Math.max(0, Math.floor(Number(m[id]) || 0));
+  return out;
+}
+function parseParty(v) {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.filter(isAllyId))].slice(0, ALLY_IDS.length);
+}
+function allyDamageMul(levels) {
+  let top = 1;
+  for (const l of levels) top = Math.max(top, Math.max(1, Math.min(ALLY_MAX_LEVEL, Math.floor(Number(l)) || 1)));
+  return 1 + ALLY_POWER_PER_LEVEL_CAP * (top - 1);
+}
+async function addAllyXp(playerId, party, gained) {
+  const g = Math.max(0, Math.floor(gained));
+  const ids = parseParty(party);
+  if (g <= 0 || ids.length === 0) return [];
+  await client7.send(
+    new UpdateItemCommand8({
+      TableName: PLAYER_TABLE4,
+      Key: marshall7({ PlayerID: playerId }),
+      UpdateExpression: "SET AllyXp = if_not_exists(AllyXp, :empty)",
+      ConditionExpression: "attribute_exists(PlayerID)",
+      ExpressionAttributeValues: marshall7({ ":empty": {} })
+    })
+  );
+  const names = {};
+  const sets = [];
+  ids.forEach((id, i) => {
+    names[`#a${i}`] = id;
+    sets.push(`AllyXp.#a${i} = if_not_exists(AllyXp.#a${i}, :zero) + :g`);
+  });
+  const r = await client7.send(
+    new UpdateItemCommand8({
+      TableName: PLAYER_TABLE4,
+      Key: marshall7({ PlayerID: playerId }),
+      UpdateExpression: `SET ${sets.join(", ")}`,
+      ConditionExpression: "attribute_exists(PlayerID)",
+      ExpressionAttributeNames: names,
+      ExpressionAttributeValues: marshall7({ ":zero": 0, ":g": g }),
+      ReturnValues: "UPDATED_NEW"
+    })
+  );
+  const after = cleanAllyXp(r.Attributes ? unmarshall6(r.Attributes).AllyXp : void 0);
+  return ids.map((id) => {
+    const now = allyLevelInfo(after[id]);
+    const before = allyLevelInfo(Math.max(0, after[id] - g));
+    return {
+      CharacterId: id,
+      Gained: g,
+      Xp: now.Xp,
+      Level: now.Level,
+      LevelBefore: before.Level,
+      LevelUp: now.Level > before.Level,
+      Into: now.Into,
+      Need: now.Need
+    };
+  });
+}
+
 // battleRules.ts
+var STORY_STAGES = {
+  p1_dike: { kills: 9, boss: false, minSeconds: 18 },
+  // 1화 북쪽 둑
+  p1_gate: { kills: 12, boss: false, minSeconds: 24 },
+  // 4화 북문 앞
+  p1_field: { kills: 12, boss: false, minSeconds: 24 }
+  // 5화 북쪽 들판
+};
 var MAX_ANSWERS = 600;
 var MAX_POOL = 40;
 var LEARN_MIN_ANSWERS = 3;
@@ -660,20 +765,21 @@ function parseFinishRequest(body) {
     answers.push({ q, a: String(o.A ?? "").slice(0, 24), ms: Math.round(num(o.Ms, 6e5)) });
   }
   const pool = (Array.isArray(b.Pool) ? b.Pool : []).map(qid).filter((q) => /^[0-9A-Za-z_]{1,24}$/.test(q)).slice(0, MAX_POOL);
-  return { battleId, win: result === "win", seconds: num(b.Seconds, 7200), stats, answers, pool };
+  return { battleId, win: result === "win", seconds: num(b.Seconds, 7200), stats, answers, pool, party: parseParty(b.Party) };
 }
 function suspicious(req, elapsedMs, corrects, opt = {}) {
   const why = [];
   if ((opt.outside ?? 0) > 0) why.push("answers:outside-set");
   if (req.win) {
-    if (!req.stats.BossDown) why.push("win:no-boss");
-    if (req.stats.Kills < bossKillsFor(opt.towerFloor)) why.push("win:kills<bar");
+    const story = opt.storyStage !== void 0 ? STORY_STAGES[opt.storyStage] : void 0;
+    if ((story ? story.boss : true) && !req.stats.BossDown) why.push("win:no-boss");
+    if (req.stats.Kills < (story ? story.kills : bossKillsFor(opt.towerFloor))) why.push("win:kills<bar");
     if (corrects < WIN_MIN_CORRECTS) why.push("win:corrects");
-    if (req.seconds < WIN_MIN_SECONDS) why.push("win:too-fast");
+    if (req.seconds < (story ? story.minSeconds : WIN_MIN_SECONDS)) why.push("win:too-fast");
   }
   if (req.seconds * 1e3 > elapsedMs + 15e3) why.push("seconds>elapsed");
   if (req.answers.length > req.seconds * 3 + 10) why.push("answers>time");
-  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP + req.seconds * ALLY_DAMAGE_PER_SECOND) why.push("damage>corrects");
+  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push("damage>corrects");
   if (req.stats.Recites > corrects) why.push("recites>corrects");
   if (req.stats.Interrupts > corrects) why.push("interrupts>corrects");
   if (req.stats.Dodged > req.seconds / 2 + 5) why.push("dodged>time");
@@ -718,8 +824,8 @@ function grimoire(pool, after, added) {
 }
 
 // finishBattle.ts
-var dynamoDBClient = new DynamoDBClient8({ region: process.env.REGION });
-var PLAYER_TABLE4 = "PlayerResources";
+var dynamoDBClient = new DynamoDBClient9({ region: process.env.REGION });
+var PLAYER_TABLE5 = "PlayerResources";
 function getUserId(event) {
   return event.requestContext?.authorizer?.claims?.sub;
 }
@@ -729,13 +835,13 @@ function isConditionFailure(e) {
 async function readPlayer(me) {
   const res = await dynamoDBClient.send(
     new GetItemCommand7({
-      TableName: PLAYER_TABLE4,
-      Key: marshall7({ PlayerID: me }),
-      ProjectionExpression: "PlayerID, BattleSession, BattleRecords, BattleTotals",
+      TableName: PLAYER_TABLE5,
+      Key: marshall8({ PlayerID: me }),
+      ProjectionExpression: "PlayerID, BattleSession, BattleRecords, BattleTotals, AllyXp",
       ConsistentRead: true
     })
   );
-  return res.Item ? unmarshall6(res.Item) : void 0;
+  return res.Item ? unmarshall7(res.Item) : void 0;
 }
 async function allowedQuestions(difficulty) {
   try {
@@ -813,9 +919,14 @@ var handler = async (event) => {
     }
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
+    const allyXpBefore = cleanAllyXp(player.AllyXp);
+    const allyMul = allyDamageMul(req.party.map((id) => allyLevelInfo(allyXpBefore[id]).Level));
     const why = suspicious(req, nowMs - Number(battle.StartedAtMs || nowMs), corrects, {
       towerFloor: battle.Tower ? Number(battle.Tower) : void 0,
-      outside
+      storyStage: typeof battle.Story === "string" ? battle.Story : void 0,
+      // 이야기 판 (2026-12-01 게임 §146-1)
+      outside,
+      allyMul
     });
     const key2 = `${battle.QuizID}_${battle.Difficulty}`;
     const records = { ...player.BattleRecords ?? {} };
@@ -843,13 +954,13 @@ var handler = async (event) => {
     };
     try {
       await dynamoDBClient.send(
-        new UpdateItemCommand8({
-          TableName: PLAYER_TABLE4,
-          Key: marshall7({ PlayerID: me }),
+        new UpdateItemCommand9({
+          TableName: PLAYER_TABLE5,
+          Key: marshall8({ PlayerID: me }),
           UpdateExpression: "SET BattleSession.#st = :fin, BattleSession.FinishedAt = :now, BattleSession.Summary = :sum, BattleRecords = :recs, BattleTotals = :tot, UpdatedAt = :now",
           ConditionExpression: "attribute_exists(BattleSession) AND BattleSession.BattleId = :id AND BattleSession.#st = :active",
           ExpressionAttributeNames: { "#st": "Status" },
-          ExpressionAttributeValues: marshall7(
+          ExpressionAttributeValues: marshall8(
             { ":fin": "Finished", ":active": "Active", ":now": now, ":sum": summary, ":recs": records, ":tot": totals, ":id": battle.BattleId },
             { removeUndefinedValues: true }
           )
@@ -893,12 +1004,12 @@ var handler = async (event) => {
         const g = await grantQuizMilk(me);
         summary.Milk = { Gift: g.gift, Today: g.today, Cap: g.cap, Total: g.total };
         await dynamoDBClient.send(
-          new UpdateItemCommand8({
-            TableName: PLAYER_TABLE4,
-            Key: marshall7({ PlayerID: me }),
+          new UpdateItemCommand9({
+            TableName: PLAYER_TABLE5,
+            Key: marshall8({ PlayerID: me }),
             UpdateExpression: "SET BattleSession.Summary.Milk = :milk",
             ConditionExpression: "BattleSession.BattleId = :id",
-            ExpressionAttributeValues: marshall7({ ":milk": summary.Milk, ":id": battle.BattleId })
+            ExpressionAttributeValues: marshall8({ ":milk": summary.Milk, ":id": battle.BattleId })
           })
         ).catch((e) => console.error("[FinishBattle] milk summary failed", e));
       } catch (e) {
@@ -911,12 +1022,12 @@ var handler = async (event) => {
         summary.Rewards = rewards;
         if (rewards.length) {
           await dynamoDBClient.send(
-            new UpdateItemCommand8({
-              TableName: PLAYER_TABLE4,
-              Key: marshall7({ PlayerID: me }),
+            new UpdateItemCommand9({
+              TableName: PLAYER_TABLE5,
+              Key: marshall8({ PlayerID: me }),
               UpdateExpression: "SET BattleSession.Summary.Rewards = :rw",
               ConditionExpression: "BattleSession.BattleId = :id",
-              ExpressionAttributeValues: marshall7({ ":rw": rewards, ":id": battle.BattleId }, { removeUndefinedValues: true })
+              ExpressionAttributeValues: marshall8({ ":rw": rewards, ":id": battle.BattleId }, { removeUndefinedValues: true })
             })
           ).catch((e) => console.error("[FinishBattle] rewards summary failed", e));
         }
@@ -930,40 +1041,57 @@ var handler = async (event) => {
         const tower = towerWin ? await grantTowerClear(me, Number(battle.Tower), now) : await towerStatus(me, Number(battle.Tower));
         summary.Tower = tower;
         await dynamoDBClient.send(
-          new UpdateItemCommand8({
-            TableName: PLAYER_TABLE4,
-            Key: marshall7({ PlayerID: me }),
+          new UpdateItemCommand9({
+            TableName: PLAYER_TABLE5,
+            Key: marshall8({ PlayerID: me }),
             UpdateExpression: "SET BattleSession.Summary.Tower = :tw",
             ConditionExpression: "BattleSession.BattleId = :id",
-            ExpressionAttributeValues: marshall7({ ":tw": tower, ":id": battle.BattleId }, { removeUndefinedValues: true })
+            ExpressionAttributeValues: marshall8({ ":tw": tower, ":id": battle.BattleId }, { removeUndefinedValues: true })
           })
         ).catch((e) => console.error("[FinishBattle] tower summary failed", e));
       } catch (e) {
         console.error("[FinishBattle] tower failed", e);
       }
     }
+    const towerForXp = summary.Tower;
+    const gained = why.length === 0 ? battleXp(req.win, corrects, req.stats.Kills, true) + (towerForXp?.NewBest ? Number(towerForXp.Floor) * TOWER_XP_PER_FLOOR : 0) : 0;
     if (why.length === 0) {
       try {
-        const tower = summary.Tower;
-        const gained = battleXp(req.win, corrects, req.stats.Kills, true) + (tower?.NewBest ? Number(tower.Floor) * TOWER_XP_PER_FLOOR : 0);
         const xp = await addXp(me, gained);
         summary.Xp = xp;
         await dynamoDBClient.send(
-          new UpdateItemCommand8({
-            TableName: PLAYER_TABLE4,
-            Key: marshall7({ PlayerID: me }),
+          new UpdateItemCommand9({
+            TableName: PLAYER_TABLE5,
+            Key: marshall8({ PlayerID: me }),
             UpdateExpression: "SET BattleSession.Summary.Xp = :xp",
             ConditionExpression: "BattleSession.BattleId = :id",
-            ExpressionAttributeValues: marshall7({ ":xp": xp, ":id": battle.BattleId }, { removeUndefinedValues: true })
+            ExpressionAttributeValues: marshall8({ ":xp": xp, ":id": battle.BattleId }, { removeUndefinedValues: true })
           })
         ).catch((e) => console.error("[FinishBattle] xp summary failed", e));
       } catch (e) {
         console.error("[FinishBattle] xp failed", e);
       }
     }
+    if (why.length === 0 && gained > 0 && req.party.length > 0) {
+      try {
+        const allies = await addAllyXp(me, req.party, gained);
+        summary.Allies = allies;
+        await dynamoDBClient.send(
+          new UpdateItemCommand9({
+            TableName: PLAYER_TABLE5,
+            Key: marshall8({ PlayerID: me }),
+            UpdateExpression: "SET BattleSession.Summary.Allies = :al",
+            ConditionExpression: "BattleSession.BattleId = :id",
+            ExpressionAttributeValues: marshall8({ ":al": allies, ":id": battle.BattleId }, { removeUndefinedValues: true })
+          })
+        ).catch((e) => console.error("[FinishBattle] ally xp summary failed", e));
+      } catch (e) {
+        console.error("[FinishBattle] ally xp failed", e);
+      }
+    }
     const book = await grimoireFor(me, req.pool, counts);
     console.log(
-      `[FinishBattle] ${me} ${battle.BattleId} ${key2} ${summary.Result} answers ${graded} corrects ${corrects} damage ${req.stats.Damage} kills ${req.stats.Kills} seconds ${Math.round(req.seconds)} boss ${req.stats.BossDown ? "down" : "-"}${outside ? ` outside ${outside}` : ""}${allowed ? "" : " set-check-skipped"} plays ${record.Plays} wins ${record.Wins} best ${record.BestDamage}${why.length ? " SUSPICIOUS " + why.join(",") : ""} milk ${summary.Milk ? JSON.stringify(summary.Milk) : "-"} rewards ${summary.Rewards.map((r) => `${r.ItemId}x${r.Count}`).join(",") || "-"} book ${book ? `${book.Learned}/${book.Total}` : "-"} achievements ${achievementsAdded ? "added" : "-"} tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ""}`)(summary.Tower) : "-"} xp ${summary.Xp ? (({ Gained, Level, LevelUp }) => `+${Gained} Lv${Level}${LevelUp ? " UP" : ""}`)(summary.Xp) : "-"}`
+      `[FinishBattle] ${me} ${battle.BattleId} ${key2} ${summary.Result} answers ${graded} corrects ${corrects} damage ${req.stats.Damage} kills ${req.stats.Kills} seconds ${Math.round(req.seconds)} boss ${req.stats.BossDown ? "down" : "-"}${outside ? ` outside ${outside}` : ""}${allowed ? "" : " set-check-skipped"} plays ${record.Plays} wins ${record.Wins} best ${record.BestDamage}${why.length ? " SUSPICIOUS " + why.join(",") : ""} milk ${summary.Milk ? JSON.stringify(summary.Milk) : "-"} rewards ${summary.Rewards.map((r) => `${r.ItemId}x${r.Count}`).join(",") || "-"} book ${book ? `${book.Learned}/${book.Total}` : "-"} achievements ${achievementsAdded ? "added" : "-"} tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ""}`)(summary.Tower) : "-"} xp ${summary.Xp ? (({ Gained, Level, LevelUp }) => `+${Gained} Lv${Level}${LevelUp ? " UP" : ""}`)(summary.Xp) : "-"} allies ${summary.Allies?.map((a) => `${a.CharacterId}:Lv${a.Level}${a.LevelUp ? "UP" : ""}`).join(",") || "-"}${allyMul > 1 ? ` (ally cap x${allyMul.toFixed(2)})` : ""}`
     );
     return createSuccessResponse({ ...summary, Grimoire: book, Replayed: false });
   } catch (e) {

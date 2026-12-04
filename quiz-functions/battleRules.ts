@@ -9,6 +9,7 @@
 import { effectiveStamina, MAX_STAMINA, REGEN_INTERVAL_MS } from './giftRules';
 import { parseDifficulty, questionSetId, type Difficulty } from './difficulty';
 import { parseTowerFloor } from './towerRules';
+import { parseParty } from './allyLevel';
 
 export const BATTLE_STAMINA_COST = 1;
 
@@ -154,6 +155,7 @@ export interface FinishRequest {
   stats: FinishStats;
   answers: FinishAnswer[];
   pool: string[];
+  party: string[];   // 데려간 동료 (2026-12-03 게임 §162 — 동료마다 경험치)
 }
 
 const num = (v: unknown, max = 1e9) => {
@@ -194,12 +196,13 @@ export function parseFinishRequest(body: unknown): FinishRequest | string {
     answers.push({ q, a: String(o.A ?? '').slice(0, 24), ms: Math.round(num(o.Ms, 600000)) });
   }
   const pool = (Array.isArray(b.Pool) ? b.Pool : []).map(qid).filter((q) => /^[0-9A-Za-z_]{1,24}$/.test(q)).slice(0, MAX_POOL);
-  return { battleId, win: result === 'win', seconds: num(b.Seconds, 7200), stats, answers, pool };
+  return { battleId, win: result === 'win', seconds: num(b.Seconds, 7200), stats, answers, pool, party: parseParty(b.Party) };
 }
 
 // 맞힌 수 · 걸린 시간으로 낼 수 있는 범위를 넘는 것 (이유 목록 — 비면 괜찮음)
 //   opt.towerFloor: 입장 때 서버가 받은 탑 층(보스 막대), opt.storyStage: 입장 때 받은 이야기 판, opt.outside: 이 판의 문제 묶음 밖의 답 수 (§141)
-export function suspicious(req: FinishRequest, elapsedMs: number, corrects: number, opt: { towerFloor?: number; storyStage?: string; outside?: number } = {}): string[] {
+//   opt.allyMul: 동료 몫 배수 — 데려간 동료의 레벨만큼 (allyLevel.allyDamageMul, 2026-12-03 게임 §162). 없으면 1
+export function suspicious(req: FinishRequest, elapsedMs: number, corrects: number, opt: { towerFloor?: number; storyStage?: string; outside?: number; allyMul?: number } = {}): string[] {
   const why: string[] = [];
   if ((opt.outside ?? 0) > 0) why.push('answers:outside-set');
   if (req.win) {
@@ -212,7 +215,7 @@ export function suspicious(req: FinishRequest, elapsedMs: number, corrects: numb
   }
   if (req.seconds * 1000 > elapsedMs + 15000) why.push('seconds>elapsed');
   if (req.answers.length > req.seconds * 3 + 10) why.push('answers>time');
-  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP + req.seconds * ALLY_DAMAGE_PER_SECOND) why.push('damage>corrects');
+  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push('damage>corrects');
   if (req.stats.Recites > corrects) why.push('recites>corrects');
   // 전투 도전과제(2026-11-24)가 세는 것: 끊기는 내 주문(맞힌 한 발 · 모아 쏜 한 방)으로만, 큰 공격은 2.5초 간격 + 예고라 초당 0.5 를 못 넘고,
   //   마물은 한 발에 터짐 · 번짐으로 여럿 잡힐 수 있어 넉넉히

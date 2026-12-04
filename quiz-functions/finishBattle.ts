@@ -2,7 +2,8 @@
 // finishBattle.ts - POST /finish-battle (전투 판 끝, 전투 개편 S7b, 2026-11-24)
 //   사용자: "이어서 쭉쭉 진행하자" (S7b — 정답률 · 기록 · 우유)
 //   요청 { BattleId, Result: 'win'|'retreat', Seconds, Stats: { Damage, Kills, Recites, MaxChain, BestShot, Wrong, Releases, Level, Skills,
-//          BossDown, Dodged, Taken }, Answers: [{ Q: 문제 번호, A: 친 답, Ms }], Pool: [이 권 · 난이도의 문제 번호] }
+//          BossDown, Dodged, Taken }, Answers: [{ Q: 문제 번호, A: 친 답, Ms }], Pool: [이 권 · 난이도의 문제 번호],
+//          Party?: [데려간 동료 Char_00N — 2026-12-03 §162] }
 //   → 200 { Result, Graded: { Answers, Corrects }, Record, NewBest, Milk, Grimoire: { Cells, Learned, Total }, Suspicious, Replayed }
 //   → 409 { Reason: 'NoBattle' }  (입장한 판이 없거나 다른 판 — 새 판에 덮였다)   400 잘못된 요청 · 404 플레이어 없음
 //   하는 일 (start-battle 이 적은 PlayerResources.BattleSession 을 한 번만 마감):
@@ -17,6 +18,8 @@
 //     + 시련의 탑 (2026-11-30 — towerRules.ts · towerStore.ts): 입장 때 적은 층(BattleSession.Tower)이면 Tower { Floor, Best, NewBest, Credits, Rewards, Floors } —
 //       의뢰 완료 · 믿을 수 있는 판이고 처음 깬 층이면 TowerBest 를 올리고 첫 돌파 보상(크레딧 · 물약 · 보스 층 장비)
 //     + 경험치 · 레벨 (2026-11-30 §134 — playerLevel.ts · skillTreeStore.ts): 믿을 수 있는 판이면 Xp { Gained, Xp, Level, LevelBefore, LevelUp, XpInto, XpNeed, Points, PointsGained }
+//     + 동료 경험치 (2026-12-03 §162 — allyLevel.ts, 사용자: "동료마다 경험치"): 믿을 수 있는 판이면 데려간 동료(Party)마다 같은 경험치 →
+//       Allies [{ CharacterId, Gained, Xp, Level, LevelBefore, LevelUp, Into, Need }]. 피해 검증의 동료 몫은 데려간 동료의 레벨만큼 넓힌다(allyDamageMul)
 //   같은 BattleId 를 다시 받으면(응답을 못 받아 다시 보냄) 적어 둔 Summary 를 그대로 돌려준다 — 정답률 · 우유를 두 번 더하지 않는다.
 // ========================================
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
@@ -34,6 +37,7 @@ import { grantTowerClear, towerStatus, type TowerResult } from './towerStore';
 import { TOWER_MIN_CORRECTS } from './towerRules';
 import { battleXp, TOWER_XP_PER_FLOOR } from './playerLevel';
 import { addXp, type XpGain } from './skillTreeStore';
+import { addAllyXp, allyDamageMul, allyLevelInfo, cleanAllyXp, type AllyXpGain } from './allyLevel';
 import { difficultySetIds, grimoire, parseFinishRequest, suspicious, updateRecord, type BattleRecord, type BattleSession } from './battleRules';
 
 const dynamoDBClient = new DynamoDBClient({ region: process.env.REGION });
@@ -52,7 +56,7 @@ async function readPlayer(me: string) {
     new GetItemCommand({
       TableName: PLAYER_TABLE,
       Key: marshall({ PlayerID: me }),
-      ProjectionExpression: 'PlayerID, BattleSession, BattleRecords, BattleTotals',
+      ProjectionExpression: 'PlayerID, BattleSession, BattleRecords, BattleTotals, AllyXp',
       ConsistentRead: true,
     })
   );
@@ -61,6 +65,7 @@ async function readPlayer(me: string) {
         BattleSession?: BattleSession;
         BattleRecords?: Record<string, Partial<BattleRecord>>;
         BattleTotals?: Record<string, number>;
+        AllyXp?: Record<string, unknown>;   // 동료 경험치 (2026-12-03 §162) — 피해 검증의 동료 몫
       })
     : undefined;
 }
@@ -155,10 +160,14 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // 2) 마감 + 전투 기록 (한 번만)
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
+    //   동료 몫은 데려간 동료의 레벨만큼 (§162 — 이번 판 경험치를 더하기 전 레벨)
+    const allyXpBefore = cleanAllyXp(player.AllyXp);
+    const allyMul = allyDamageMul(req.party.map((id) => allyLevelInfo(allyXpBefore[id]).Level));
     const why = suspicious(req, nowMs - Number(battle.StartedAtMs || nowMs), corrects, {
       towerFloor: battle.Tower ? Number(battle.Tower) : undefined,
       storyStage: typeof battle.Story === 'string' ? battle.Story : undefined,   // 이야기 판 (2026-12-01 게임 §146-1)
       outside,
+      allyMul,
     });
     const key = `${battle.QuizID}_${battle.Difficulty}`;
     const records = { ...(player.BattleRecords ?? {}) };
@@ -307,10 +316,11 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     }
 
     // 4-4) 경험치 · 레벨 (2026-11-30 §134 — 플레이어 스킬 트리): 믿을 수 있는 판만, 시련의 탑 첫 돌파면 층 × 30 더. 실패해도 판 끝은 막지 않는다
+    //   이 판의 경험치는 동료 경험치(4-5)도 같이 쓴다
+    const towerForXp = summary.Tower as TowerResult | undefined;
+    const gained = why.length === 0 ? battleXp(req.win, corrects, req.stats.Kills, true) + (towerForXp?.NewBest ? Number(towerForXp.Floor) * TOWER_XP_PER_FLOOR : 0) : 0;
     if (why.length === 0) {
       try {
-        const tower = summary.Tower as TowerResult | undefined;
-        const gained = battleXp(req.win, corrects, req.stats.Kills, true) + (tower?.NewBest ? Number(tower.Floor) * TOWER_XP_PER_FLOOR : 0);
         const xp: XpGain = await addXp(me, gained);
         summary.Xp = xp;
         await dynamoDBClient
@@ -329,6 +339,27 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
       }
     }
 
+    // 4-5) 동료 경험치 (2026-12-03 §162, 사용자: "동료마다 경험치"): 데려간 동료마다 이 판의 경험치만큼 — 믿을 수 있는 판만. 실패해도 판 끝은 막지 않는다
+    if (why.length === 0 && gained > 0 && req.party.length > 0) {
+      try {
+        const allies: AllyXpGain[] = await addAllyXp(me, req.party, gained);
+        summary.Allies = allies;
+        await dynamoDBClient
+          .send(
+            new UpdateItemCommand({
+              TableName: PLAYER_TABLE,
+              Key: marshall({ PlayerID: me }),
+              UpdateExpression: 'SET BattleSession.Summary.Allies = :al',
+              ConditionExpression: 'BattleSession.BattleId = :id',
+              ExpressionAttributeValues: marshall({ ':al': allies, ':id': battle.BattleId }, { removeUndefinedValues: true }),
+            })
+          )
+          .catch((e) => console.error('[FinishBattle] ally xp summary failed', e));
+      } catch (e) {
+        console.error('[FinishBattle] ally xp failed', e);
+      }
+    }
+
     // 5) 마도서 칸
     const book = await grimoireFor(me, req.pool, counts);
     console.log(
@@ -338,7 +369,8 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         ` milk ${summary.Milk ? JSON.stringify(summary.Milk) : '-'} rewards ${(summary.Rewards as RewardLine[]).map((r) => `${r.ItemId}x${r.Count}`).join(',') || '-'}` +
         ` book ${book ? `${book.Learned}/${book.Total}` : '-'} achievements ${achievementsAdded ? 'added' : '-'}` +
         ` tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }: TowerResult) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ''}`)(summary.Tower as TowerResult) : '-'}` +
-        ` xp ${summary.Xp ? (({ Gained, Level, LevelUp }: XpGain) => `+${Gained} Lv${Level}${LevelUp ? ' UP' : ''}`)(summary.Xp as XpGain) : '-'}`
+        ` xp ${summary.Xp ? (({ Gained, Level, LevelUp }: XpGain) => `+${Gained} Lv${Level}${LevelUp ? ' UP' : ''}`)(summary.Xp as XpGain) : '-'}` +
+        ` allies ${(summary.Allies as AllyXpGain[] | undefined)?.map((a) => `${a.CharacterId}:Lv${a.Level}${a.LevelUp ? 'UP' : ''}`).join(',') || '-'}${allyMul > 1 ? ` (ally cap x${allyMul.toFixed(2)})` : ''}`
     );
     return createSuccessResponse({ ...summary, Grimoire: book, Replayed: false });
   } catch (e) {

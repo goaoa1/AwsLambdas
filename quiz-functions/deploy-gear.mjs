@@ -3,9 +3,9 @@
 //   먼저:  node build-gear.mjs && node build-battle.mjs
 //   실행:  node deploy-gear.mjs [--dry]
 //   1. 역할 TT_GearLambdaRole (PlayerResources 읽기/쓰기, PlayerDevices 읽기)
-//   2. Lambda GetGear / EquipGear / LevelSkill / BuyGear
-//   3. REST: GET /get-gear, POST /equip-gear, POST /level-skill, POST /buy-gear → stage_1 배포
-//   4. 기기 검사 끼우기 (새 4개)
+//   2. Lambda GetGear / EquipGear / LevelSkill / BuyGear / UpgradeGear (무기 강화 2026-12-04 — 새 것은 만들고 있는 것은 코드만)
+//   3. REST: GET /get-gear, POST /equip-gear, POST /level-skill, POST /buy-gear, POST /upgrade-gear → (새 길이 있으면) stage_1 배포
+//   4. 기기 검사 끼우기 (다섯 모두 — 코드를 새로 올리면 감싼 것이 벗겨진다)
 //   FinishBattle(판 끝 보상)은 따로: node deploy-battle.mjs --only FinishBattle (get-battle-records 는 건드리지 않음)
 // ========================================
 import { execSync } from 'node:child_process';
@@ -29,6 +29,7 @@ const ROUTES = [
   { zip: 'equipGear', fn: 'EquipGear', method: 'POST', path: 'equip-gear' },
   { zip: 'levelSkill', fn: 'LevelSkill', method: 'POST', path: 'level-skill' },
   { zip: 'buyGear', fn: 'BuyGear', method: 'POST', path: 'buy-gear' },
+  { zip: 'upgradeGear', fn: 'UpgradeGear', method: 'POST', path: 'upgrade-gear' }, // 무기 강화 (2026-12-04)
 ];
 
 const tmp = mkdtempSync(join(tmpdir(), 'gear-deploy-'));
@@ -143,5 +144,5 @@ for (const { fn, method, path } of ROUTES) {
 if (changed) aws(`apigateway create-deployment --rest-api-id ${API_ID} --stage-name ${STAGE} --description "gear ${new Date().toISOString()}"`);
 
 // 4. 기기 검사
-if (!DRY) execSync('node wrap-device-guard.mjs --only GetGear,EquipGear,LevelSkill,BuyGear', { stdio: 'inherit' });
+if (!DRY) execSync(`node wrap-device-guard.mjs --only ${ROUTES.map((r) => r.fn).join(',')}`, { stdio: 'inherit' });
 console.log('완료');

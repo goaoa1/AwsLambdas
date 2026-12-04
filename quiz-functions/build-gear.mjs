@@ -8,7 +8,7 @@ import { execSync } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const GEAR_FUNCTIONS = ['getGear', 'equipGear', 'levelSkill', 'buyGear'];
+export const GEAR_FUNCTIONS = ['getGear', 'equipGear', 'levelSkill', 'buyGear', 'upgradeGear']; // upgradeGear: 무기 강화 (2026-12-04)
 const outRoot = 'dist-gear';
 rmSync(outRoot, { recursive: true, force: true });
 mkdirSync(outRoot, { recursive: true });

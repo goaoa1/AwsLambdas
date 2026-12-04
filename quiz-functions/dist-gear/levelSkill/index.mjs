@@ -1,6 +1,6 @@
 // levelSkill.ts
-import { DynamoDBClient as DynamoDBClient3, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import { marshall as marshall4 } from "@aws-sdk/util-dynamodb";
+import { DynamoDBClient as DynamoDBClient4, UpdateItemCommand as UpdateItemCommand3 } from "@aws-sdk/client-dynamodb";
+import { marshall as marshall5 } from "@aws-sdk/util-dynamodb";
 import { createErrorResponse, createSuccessResponse } from "quiz-utils/idempotencyUtils";
 
 // friendStore.ts
@@ -36,7 +36,7 @@ var MAX_GEAR_COUNT = 5;
 var BOOK_ID = "Book_Skill";
 var MAX_SKILL_LEVEL = 5;
 var BOOKS_TO_LEVEL = [0, 0, 1, 2, 3, 4];
-var SKILL_IDS = ["blast", "chain", "lance", "barrage", "meteor", "frost"];
+var SKILL_IDS = ["blast", "chain", "lance", "barrage", "meteor", "frost", "rally", "shield"];
 var MAX_SKILLS = 3;
 var DEFAULT_SKILLS = {
   Player: ["blast", "chain", "frost"],
@@ -56,6 +56,25 @@ var GEAR = [
   { ItemId: "Gear_C_Ring", Slot: "Accessory", Rarity: "Rare", Name: "\uB9C8\uB825 \uBC18\uC9C0", Desc: "\uB9C8\uB825 +25%", Stats: { Mana: 0.25 }, Price: 260, Level: 0 },
   { ItemId: "Gear_C_Pendant", Slot: "Accessory", Rarity: "Epic", Name: "\uACF5\uBA85 \uBAA9\uAC78\uC774", Desc: "\uACF5\uBA85\uC774 30% \uBE68\uB9AC \uCC2C\uB2E4", Stats: { Resonance: 0.3 }, Price: 0, Level: 0 }
 ];
+var STONE_ID = "Mat_EnhanceStone";
+var UPGRADABLE_SLOTS = ["Weapon"];
+var MAX_UPGRADE = 10;
+var UPGRADE_POWER_PER_LEVEL = 0.03;
+var STONES_TO_UPGRADE = [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5];
+function canUpgrade(g) {
+  return !!g && UPGRADABLE_SLOTS.includes(g.Slot);
+}
+function upgradeLevel(levels, itemId) {
+  if (!canUpgrade(findGear(itemId))) return 0;
+  return Math.max(0, Math.min(MAX_UPGRADE, Math.floor(Number(levels[itemId]) || 0)));
+}
+function upgradedStats(g, level) {
+  if (!canUpgrade(g) || level <= 0) return { ...g.Stats };
+  return { ...g.Stats, Power: Math.round(((g.Stats.Power ?? 0) + level * UPGRADE_POWER_PER_LEVEL) * 100) / 100 };
+}
+function findGear(id) {
+  return id ? GEAR.find((g) => g.ItemId === id) : void 0;
+}
 function isCharacter(id) {
   return typeof id === "string" && CHARACTERS.includes(id);
 }
@@ -64,22 +83,56 @@ function isSkillId(id) {
 }
 
 // gearStore.ts
-import { DynamoDBClient as DynamoDBClient2, GetItemCommand as GetItemCommand3 } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient as DynamoDBClient3, GetItemCommand as GetItemCommand3, UpdateItemCommand as UpdateItemCommand2 } from "@aws-sdk/client-dynamodb";
+import { marshall as marshall4, unmarshall as unmarshall4 } from "@aws-sdk/util-dynamodb";
+
+// allyLevel.ts
+import { DynamoDBClient as DynamoDBClient2, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { marshall as marshall3, unmarshall as unmarshall3 } from "@aws-sdk/util-dynamodb";
-var PLAYER_TABLE = "PlayerResources";
+var ALLY_IDS = ["Char_001", "Char_002", "Char_003", "Char_004"];
+var ALLY_MAX_LEVEL = 30;
 var client = new DynamoDBClient2({ region: process.env.REGION || process.env.AWS_REGION });
+function allyXpToNext(level) {
+  return 60 + 40 * level;
+}
+function allyLevelInfo(xpRaw) {
+  const xp = Math.max(0, Math.floor(Number(xpRaw) || 0));
+  let level = 1;
+  let left = xp;
+  while (level < ALLY_MAX_LEVEL && left >= allyXpToNext(level)) {
+    left -= allyXpToNext(level);
+    level++;
+  }
+  const max = level >= ALLY_MAX_LEVEL;
+  return { Level: level, Xp: xp, Into: max ? 0 : left, Need: max ? 0 : allyXpToNext(level) };
+}
+function cleanAllyXp(raw) {
+  const m = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const id of ALLY_IDS) out[id] = Math.max(0, Math.floor(Number(m[id]) || 0));
+  return out;
+}
+function toClientAllies(xp) {
+  const out = {};
+  for (const id of ALLY_IDS) out[id] = allyLevelInfo(xp[id] ?? 0);
+  return out;
+}
+
+// gearStore.ts
+var PLAYER_TABLE = "PlayerResources";
+var client2 = new DynamoDBClient3({ region: process.env.REGION || process.env.AWS_REGION });
 async function readPlayerGear(playerId) {
-  const r = await client.send(
+  const r = await client2.send(
     new GetItemCommand3({
       TableName: PLAYER_TABLE,
-      Key: marshall3({ PlayerID: playerId }),
-      ProjectionExpression: "PlayerID, #items, Credits, EquippedGear, SkillLevels, SkillLoadout, GearRev",
+      Key: marshall4({ PlayerID: playerId }),
+      ProjectionExpression: "PlayerID, #items, Credits, EquippedGear, SkillLevels, SkillLoadout, GearRev, AllyXp, GearLevels",
       ExpressionAttributeNames: { "#items": "Items" },
       // Items 는 DynamoDB 예약어
       ConsistentRead: true
     })
   );
-  const p = r.Item ? unmarshall3(r.Item) : {};
+  const p = r.Item ? unmarshall4(r.Item) : {};
   const items = {};
   for (const [k, v] of Object.entries(p.Items ?? {})) items[k] = Number(v) || 0;
   const equipped = {};
@@ -90,6 +143,8 @@ async function readPlayerGear(playerId) {
   for (const [k, v] of Object.entries(p.SkillLoadout ?? {})) {
     if (Array.isArray(v)) loadout[k] = [...new Set(v.map((x) => String(x)).filter(isSkillId))].slice(0, MAX_SKILLS);
   }
+  const gearLevels = {};
+  for (const [k, v] of Object.entries(p.GearLevels ?? {})) gearLevels[k] = Math.max(0, Math.floor(Number(v) || 0));
   return {
     Exists: !!r.Item,
     Items: items,
@@ -99,7 +154,9 @@ async function readPlayerGear(playerId) {
     SkillLevels: levels,
     bHasSkillLevels: p.SkillLevels !== void 0,
     SkillLoadout: loadout,
-    Rev: p.GearRev === void 0 ? void 0 : Number(p.GearRev) || 0
+    Rev: p.GearRev === void 0 ? void 0 : Number(p.GearRev) || 0,
+    AllyXp: cleanAllyXp(p.AllyXp),
+    GearLevels: gearLevels
   };
 }
 function wearingCount(equipped, itemId, exceptKey) {
@@ -123,18 +180,24 @@ function toClientGear(row) {
   const loadout = {};
   for (const c of CHARACTERS) loadout[c] = row.SkillLoadout[c] ?? DEFAULT_SKILLS[c] ?? [];
   return {
-    Gear: GEAR.map((g) => ({
-      ItemId: g.ItemId,
-      Slot: g.Slot,
-      Rarity: g.Rarity,
-      Name: g.Name,
-      Desc: g.Desc,
-      Stats: g.Stats,
-      Price: g.Price,
-      Level: g.Level,
-      Count: row.Items[g.ItemId] ?? 0,
-      Wearing: wearingCount(row.Equipped, g.ItemId)
-    })),
+    Gear: GEAR.map((g) => {
+      const level = upgradeLevel(row.GearLevels, g.ItemId);
+      return {
+        ItemId: g.ItemId,
+        Slot: g.Slot,
+        Rarity: g.Rarity,
+        Name: g.Name,
+        Desc: g.Desc,
+        // 강화 전 설명 (강화 단계 · 능력은 Level · Stats 로 — 기기가 글로 만든다)
+        Stats: upgradedStats(g, level),
+        // 강화 반영 — 전투가 그대로 쓴다 (예전 앱도)
+        BaseStats: g.Stats,
+        Price: g.Price,
+        Level: level,
+        Count: row.Items[g.ItemId] ?? 0,
+        Wearing: wearingCount(row.Equipped, g.ItemId)
+      };
+    }),
     Equipped: equipped,
     SkillLevels: levels,
     Books: row.Items[BOOK_ID] ?? 0,
@@ -145,12 +208,22 @@ function toClientGear(row) {
     SkillLoadout: loadout,
     MaxSkills: MAX_SKILLS,
     SkillIds: SKILL_IDS,
-    Credits: row.Credits
+    Credits: row.Credits,
+    // 동료 레벨 (2026-12-03 §162): { Char_001: { Level, Xp, Into, Need } } — 능력치는 게임 데이터(waves.json ally_levels)
+    Allies: toClientAllies(row.AllyXp),
+    AllyMaxLevel: ALLY_MAX_LEVEL,
+    // 무기 강화 (2026-12-04): 강화석 수 · [단계] = 그 단계로 올리는 강화석 · 가장 높은 단계 · 단계마다 위력 · 강화할 수 있는 칸
+    Stones: row.Items[STONE_ID] ?? 0,
+    StoneId: STONE_ID,
+    StonesToUpgrade: STONES_TO_UPGRADE,
+    MaxUpgrade: MAX_UPGRADE,
+    UpgradePower: UPGRADE_POWER_PER_LEVEL,
+    UpgradeSlots: UPGRADABLE_SLOTS
   };
 }
 
 // levelSkill.ts
-var client2 = new DynamoDBClient3({ region: process.env.REGION });
+var client3 = new DynamoDBClient4({ region: process.env.REGION });
 var handler = async (event) => {
   const me = getUserId(event);
   if (!me) return createErrorResponse(401, "Unauthorized");
@@ -167,14 +240,14 @@ var handler = async (event) => {
     const levels = { ...row.SkillLevels, [characterId]: cur + 1 };
     const g = revGuard(row);
     try {
-      await client2.send(
-        new UpdateItemCommand({
+      await client3.send(
+        new UpdateItemCommand3({
           TableName: PLAYER_TABLE,
-          Key: marshall4({ PlayerID: me }),
+          Key: marshall5({ PlayerID: me }),
           UpdateExpression: "SET #items.#book = :left, SkillLevels = :levels, GearRev = :rev1, UpdatedAt = :now",
           ConditionExpression: `attribute_exists(PlayerID) AND #items.#book = :have AND ${g.cond}`,
           ExpressionAttributeNames: { "#items": "Items", "#book": BOOK_ID },
-          ExpressionAttributeValues: marshall4({ ":left": have - need, ":have": have, ":levels": levels, ":now": (/* @__PURE__ */ new Date()).toISOString(), ...g.values })
+          ExpressionAttributeValues: marshall5({ ":left": have - need, ":have": have, ":levels": levels, ":now": (/* @__PURE__ */ new Date()).toISOString(), ...g.values })
         })
       );
     } catch (e) {
