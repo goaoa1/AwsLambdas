@@ -18,6 +18,7 @@ import {
   MAX_GEAR_COUNT,
   MAX_SKILL_LEVEL,
   MAX_SKILLS,
+  LEGACY_MAX_SKILLS,
   MAX_UPGRADE,
   SKILL_IDS,
   SLOTS,
@@ -54,7 +55,7 @@ export async function readPlayerGear(playerId: string): Promise<PlayerGearRow> {
     new GetItemCommand({
       TableName: PLAYER_TABLE,
       Key: marshall({ PlayerID: playerId }),
-      ProjectionExpression: 'PlayerID, #items, Credits, EquippedGear, SkillLevels, SkillLoadout, GearRev, AllyXp, GearLevels',
+      ProjectionExpression: 'PlayerID, #items, Credits, EquippedGear, SkillLevels, SkillLoadout, SkillLoadoutCap, GearRev, AllyXp, GearLevels',
       ExpressionAttributeNames: { '#items': 'Items' }, // Items 는 DynamoDB 예약어
       ConsistentRead: true,
     })
@@ -68,7 +69,18 @@ export async function readPlayerGear(playerId: string): Promise<PlayerGearRow> {
   for (const [k, v] of Object.entries((p.SkillLevels as Record<string, unknown>) ?? {})) levels[k] = Math.max(1, Math.min(MAX_SKILL_LEVEL, Number(v) || 1));
   const loadout: Record<string, string[]> = {};
   for (const [k, v] of Object.entries((p.SkillLoadout as Record<string, unknown>) ?? {})) {
-    if (Array.isArray(v)) loadout[k] = [...new Set(v.map((x) => String(x)).filter(isSkillId))].slice(0, MAX_SKILLS);
+    if (!Array.isArray(v)) continue;
+    const ids = [...new Set(v.map((x) => String(x)).filter(isSkillId))].slice(0, MAX_SKILLS);
+    // 2026-12-09 (게임 §198): 예전 한도(3)로 꽉 채워 저장한 셋 — SkillLoadoutCap 이 없으면 기본 셋의 나머지로 새 한도까지 채운다.
+    //   새로 저장하면(equip-gear) SkillLoadoutCap = MAX_SKILLS 가 붙어 그 뒤로는 저장한 그대로
+    const savedCap = Number(p.SkillLoadoutCap) || LEGACY_MAX_SKILLS;
+    if (savedCap < MAX_SKILLS && ids.length >= savedCap) {
+      for (const d of DEFAULT_SKILLS[k] ?? []) {
+        if (ids.length >= MAX_SKILLS) break;
+        if (!ids.includes(d)) ids.push(d);
+      }
+    }
+    loadout[k] = ids;
   }
   const gearLevels: Record<string, number> = {};
   for (const [k, v] of Object.entries((p.GearLevels as Record<string, unknown>) ?? {})) gearLevels[k] = Math.max(0, Math.floor(Number(v) || 0));

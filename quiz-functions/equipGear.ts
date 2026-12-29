@@ -86,9 +86,9 @@ async function equipSkills(me: string, characterId: string, raw: unknown[]): Pro
           new UpdateItemCommand({
             TableName: PLAYER_TABLE,
             Key: marshall({ PlayerID: me }),
-            UpdateExpression: 'SET SkillLoadout = :lo, GearRev = :rev1, UpdatedAt = :now',
+            UpdateExpression: 'SET SkillLoadout = :lo, SkillLoadoutCap = :cap, GearRev = :rev1, UpdatedAt = :now',   // 한도 (게임 §198 — 예전 셋 채우기를 끝냄)
             ConditionExpression: `attribute_exists(PlayerID) AND ${g.cond}`,
-            ExpressionAttributeValues: marshall({ ':lo': next, ':now': new Date().toISOString(), ...g.values }),
+            ExpressionAttributeValues: marshall({ ':lo': next, ':cap': MAX_SKILLS, ':now': new Date().toISOString(), ...g.values }),
           })
         );
       } catch (e) {

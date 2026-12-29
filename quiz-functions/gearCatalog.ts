@@ -49,10 +49,13 @@ export const BOOKS_TO_LEVEL = [0, 0, 1, 2, 3, 4];
 //   보관: PlayerResources.SkillLoadout { Char_001: ["barrage", "lance", "chain"] } (차례 = 전투 단추 차례). 없는 캐릭터는 DEFAULT_SKILLS
 // 2026-12-03 (게임 Docs §161 — 사용자: "아군 버프 기술 추가"): rally 투지 · shield 수호막 (버프 — 숫자는 waves.json skills)
 export const SKILL_IDS = ['blast', 'chain', 'lance', 'barrage', 'meteor', 'frost', 'rally', 'shield'];
-export const MAX_SKILLS = 3;
-// 고른 적이 없을 때 (게임 waves.json skill_loadout.default 와 같게)
+// 2026-12-09 (게임 §198 — 사용자: "플레이어 들고 가는 스킬 수 늘려야 함. 여섯 종 정도"): 3 → 6 — 전투 카드는 세 장씩 쪽을 넘긴다.
+//   예전 한도로 저장된 셋은 gearStore 가 읽을 때 기본 셋의 나머지로 채운다 (LEGACY_MAX_SKILLS · SkillLoadoutCap)
+export const MAX_SKILLS = 6;
+export const LEGACY_MAX_SKILLS = 3;
+// 고른 적이 없을 때 (게임 skills.json skill_loadout.default 와 같게)
 export const DEFAULT_SKILLS: Record<string, string[]> = {
-  Player: ['blast', 'chain', 'frost'],
+  Player: ['blast', 'chain', 'frost', 'lance', 'meteor', 'shield'],
   Char_001: ['barrage', 'lance', 'chain'],
   Char_002: ['meteor', 'blast', 'frost'],
   Char_003: ['blast', 'lance', 'barrage'],

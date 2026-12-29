@@ -37,9 +37,10 @@ var BOOK_ID = "Book_Skill";
 var MAX_SKILL_LEVEL = 5;
 var BOOKS_TO_LEVEL = [0, 0, 1, 2, 3, 4];
 var SKILL_IDS = ["blast", "chain", "lance", "barrage", "meteor", "frost", "rally", "shield"];
-var MAX_SKILLS = 3;
+var MAX_SKILLS = 6;
+var LEGACY_MAX_SKILLS = 3;
 var DEFAULT_SKILLS = {
-  Player: ["blast", "chain", "frost"],
+  Player: ["blast", "chain", "frost", "lance", "meteor", "shield"],
   Char_001: ["barrage", "lance", "chain"],
   Char_002: ["meteor", "blast", "frost"],
   Char_003: ["blast", "lance", "barrage"],
@@ -126,7 +127,7 @@ async function readPlayerGear(playerId) {
     new GetItemCommand3({
       TableName: PLAYER_TABLE,
       Key: marshall4({ PlayerID: playerId }),
-      ProjectionExpression: "PlayerID, #items, Credits, EquippedGear, SkillLevels, SkillLoadout, GearRev, AllyXp, GearLevels",
+      ProjectionExpression: "PlayerID, #items, Credits, EquippedGear, SkillLevels, SkillLoadout, SkillLoadoutCap, GearRev, AllyXp, GearLevels",
       ExpressionAttributeNames: { "#items": "Items" },
       // Items 는 DynamoDB 예약어
       ConsistentRead: true
@@ -141,7 +142,16 @@ async function readPlayerGear(playerId) {
   for (const [k, v] of Object.entries(p.SkillLevels ?? {})) levels[k] = Math.max(1, Math.min(MAX_SKILL_LEVEL, Number(v) || 1));
   const loadout = {};
   for (const [k, v] of Object.entries(p.SkillLoadout ?? {})) {
-    if (Array.isArray(v)) loadout[k] = [...new Set(v.map((x) => String(x)).filter(isSkillId))].slice(0, MAX_SKILLS);
+    if (!Array.isArray(v)) continue;
+    const ids = [...new Set(v.map((x) => String(x)).filter(isSkillId))].slice(0, MAX_SKILLS);
+    const savedCap = Number(p.SkillLoadoutCap) || LEGACY_MAX_SKILLS;
+    if (savedCap < MAX_SKILLS && ids.length >= savedCap) {
+      for (const d of DEFAULT_SKILLS[k] ?? []) {
+        if (ids.length >= MAX_SKILLS) break;
+        if (!ids.includes(d)) ids.push(d);
+      }
+    }
+    loadout[k] = ids;
   }
   const gearLevels = {};
   for (const [k, v] of Object.entries(p.GearLevels ?? {})) gearLevels[k] = Math.max(0, Math.floor(Number(v) || 0));
