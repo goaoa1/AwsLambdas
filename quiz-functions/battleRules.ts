@@ -24,7 +24,7 @@ export interface BattleStartRequest {
 
 // 새 이야기의 이야기 판 (2026-12-01, 게임 Docs/퀴즈맵_전투_개편_계획.md §146-1 — 사용자: "1 2 두개하고" = 이야기 판 승리도 보상 받게).
 //   게임 Content/Battle/Data/stages.json "story" 와 같은 값 — 게임 데이터를 바꾸면 여기도 바꾸고 다시 배포한다.
-//   보스가 없는 판은 처치 막대(kills)를 채우면 의뢰 완료. minSeconds = 막대 × 2 초 (보통 판 30 마리 ↔ 60 초와 같은 비).
+//   보스가 없는 판은 처치 막대(kills)를 채우면 의뢰 완료. minSeconds = 막대 × 2 초 (보통 판 15 마리 ↔ 30 초와 같은 비).
 //   떼의 at 은 바닥이 아니다 — 전장이 비면 다음 마물이 바로 온다(잘 풀수록 빨라짐): 2026-12-01 PIE 실제 판 p1_dike 9 마리 33 초
 export interface StoryStageRule {
   kills: number;
@@ -32,9 +32,12 @@ export interface StoryStageRule {
   minSeconds: number;
 }
 export const STORY_STAGES: Record<string, StoryStageRule> = {
-  p1_dike: { kills: 9, boss: false, minSeconds: 18 },    // 1화 북쪽 둑
-  p1_gate: { kills: 12, boss: false, minSeconds: 24 },   // 4화 북문 앞
-  p1_field: { kills: 12, boss: false, minSeconds: 24 },  // 5화 북쪽 들판
+  // 2026-12-28 (게임 전투 일지 §310 — 사용자: "모든 몬스터 체력 2배, 등장 수 절반"): 막대도 절반 (waves.json tune.kills 0.5, 올림). 7 · 8화의 두 판을 더함
+  p1_dike: { kills: 5, boss: false, minSeconds: 10 },      // 1화 북쪽 둑
+  p1_gate: { kills: 6, boss: false, minSeconds: 12 },      // 4화 북문 앞
+  p1_field: { kills: 6, boss: false, minSeconds: 12 },     // 5화 북쪽 들판
+  p1_bats: { kills: 6, boss: false, minSeconds: 12 },      // 7화 잠 깬 박쥐 떼
+  p1_festival: { kills: 7, boss: true, minSeconds: 14 },   // 8화 축제 밤의 북문 (끝에 골렘)
 };
 export function parseStoryStage(v: unknown): string | undefined {
   return typeof v === 'string' && Object.prototype.hasOwnProperty.call(STORY_STAGES, v) ? v : undefined;
@@ -107,7 +110,10 @@ export const LEARN_MIN_ANSWERS = 3;      // 외운 칸: 세 번 넘게 풀고
 export const LEARN_RATE = 0.8;           //   80% 넘게 맞힘
 // 맞힌 한 발이 낼 수 있는 가장 큰 피해 (40 × 암송 2 × 공명 2 × 속성 · 날씨 · 장비 + 스킬 몫 — 넉넉히).
 //   2026-11-30 (게임 Docs §141 — 사용자: "검증 조이기"): 2000 → 800. CloudWatch 30 일 36 판의 실제 승리 판 최대가 468(동료 몫 포함)
-export const DAMAGE_PER_CORRECT_CAP = 800;
+//   2026-12-28 (게임 Docs 전투_시스템_계획 §10 · 전투 일지 §305 — 전투 계획 4 단계 영창): 800 → 2000. 유성우가 보이는 마물마다 800, 관통 창이 460 이 되어
+//   맞힌 한 문제(마력 40)가 낼 수 있는 피해가 커졌다. 게임은 이제 몸에 든 만큼만 세므로(넘친 피해는 안 셈) 한 판의 합은 마물들의 체력 합을 넘지 못한다
+//   (보통 판 약 4,500 · 탑 10 층 약 23,000 · 15 층 약 55,000) — 강한 지팡이로 탑 위층을 깬 사람이 의심 판이 되지 않게. 올리기(deploy-battle.mjs --only FinishBattle)는 아직
+export const DAMAGE_PER_CORRECT_CAP = 2000;
 export const ALLY_DAMAGE_PER_SECOND = 60;     // 아군이 초마다 낼 수 있는 피해 (넉넉히)
 // 내 스킬 레벨 (2026-12-08 게임 §193 — 스킬 트리 갈래 skill, 노드 한 단계 = Lv +1): 맞힌 한 발 몫(DAMAGE_PER_CORRECT_CAP)을 가장 높은 스킬 단계만큼 넓힌다.
 //   게임 skills.json skill_levels.damage 의 Lv5 가 1.55 (단계 4) — 단계마다 0.15 면 1.6 으로 넉넉히. 게임 표를 이보다 크게 올리면 여기도 올려 다시 배포한다
@@ -118,11 +124,12 @@ export function skillDamageMul(tree: Record<string, number>): number {
 
 // 의뢰 완료(win)를 믿는 조건 (2026-11-30, 게임 Docs §141 — 사용자: "검증 조이기"). 하나라도 어기면 의심 판 — 보상 · 경험치 · 최고 기록 없음.
 //   모든 판에 보스가 있다(waves.json boss.monster = 두루마리 골렘 — 탑 층은 체력 · 막대만 바꾼다) → 의뢰 완료 = 보스를 쓰러뜨림.
-//   보스는 처치 막대(boss.kills)가 차야 나온다 — 탑 5 층 20 · 15 층 35, 나머지 30 (stages.json floors[].boss.kills). 게임 데이터를 바꾸면 여기도 바꾼다
+//   보스는 처치 막대가 차야 나온다 = 적힌 수(waves.json boss.kills 30, stages.json floors[].boss.kills 5 층 20 · 15 층 35) × waves.json tune.kills 0.5 (올림).
+//   게임 데이터를 바꾸면 여기도 바꾼다. 서버의 막대가 더 낮은 것은 괜찮다(예전 앱의 30 마리도 통과한다) — 더 높으면 이긴 판이 모두 의심 판이 된다
 export const WIN_MIN_CORRECTS = 5;     // 다시 매긴 맞힌 수 (시련의 탑 첫 돌파 TOWER_MIN_CORRECTS 와 같은 값)
-export const WIN_MIN_SECONDS = 60;     // 보통 판은 30 번째 마물이 142 초에야 나온다(waves.json) — 탑 층이 빨라도 넉넉히
-export const BOSS_KILLS = 30;
-const TOWER_BOSS_KILLS: Record<number, number> = { 5: 20, 15: 35 };
+export const WIN_MIN_SECONDS = 30;     // 막대 × 2 초. 전장이 비면 다음 떼가 바로 오므로 센 사람은 빠르다 (2026-12-28: 60 → 30, 막대가 절반이 되어)
+export const BOSS_KILLS = 15;          // 2026-12-28: 30 → 15 (게임 전투 일지 §310)
+const TOWER_BOSS_KILLS: Record<number, number> = { 5: 10, 15: 18 };
 export function bossKillsFor(towerFloor?: number): number {
   return (towerFloor !== undefined && TOWER_BOSS_KILLS[towerFloor]) || BOSS_KILLS;
 }

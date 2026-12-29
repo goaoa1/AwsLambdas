@@ -526,104 +526,17 @@ function battleXp(win, corrects, kills, trusted) {
 }
 
 // skillTreeStore.ts
-import { DynamoDBClient as DynamoDBClient7, GetItemCommand as GetItemCommand6, UpdateItemCommand as UpdateItemCommand7 } from "@aws-sdk/client-dynamodb";
-import { marshall as marshall6, unmarshall as unmarshall5 } from "@aws-sdk/util-dynamodb";
-
-// skillTreeCatalog.ts
-var SKILL_NODES = [
-  // 전투형 — 내 주문을 세게, 빠르게
-  { Id: "c_power", Branch: "combat", Tier: 1, Max: 5 },
-  { Id: "c_recite", Branch: "combat", Tier: 1, Max: 3 },
-  { Id: "c_resonance", Branch: "combat", Tier: 2, Max: 3 },
-  { Id: "c_boss", Branch: "combat", Tier: 2, Max: 3 },
-  { Id: "c_pierce", Branch: "combat", Tier: 3, Max: 3 },
-  { Id: "c_focus", Branch: "combat", Tier: 3, Max: 3 },
-  { Id: "c_recite_mul", Branch: "combat", Tier: 4, Max: 2 },
-  { Id: "c_chain", Branch: "combat", Tier: 4, Max: 1 },
-  // 지원형 — 파티를 튼튼하게, 오래
-  { Id: "s_hp", Branch: "support", Tier: 1, Max: 5 },
-  { Id: "s_ally_power", Branch: "support", Tier: 1, Max: 5 },
-  { Id: "s_guard", Branch: "support", Tier: 2, Max: 3 },
-  { Id: "s_mana", Branch: "support", Tier: 2, Max: 3 },
-  { Id: "s_ally_hp", Branch: "support", Tier: 3, Max: 3 },
-  { Id: "s_evade", Branch: "support", Tier: 3, Max: 3 },
-  { Id: "s_heal", Branch: "support", Tier: 4, Max: 2 },
-  { Id: "s_revive", Branch: "support", Tier: 4, Max: 1 }
-];
-function findSkillNode(id) {
-  return typeof id === "string" ? SKILL_NODES.find((n) => n.Id === id) : void 0;
-}
-function cleanTree(raw) {
-  const out = {};
-  for (const [k, v] of Object.entries(raw ?? {})) {
-    const def = findSkillNode(k);
-    const n = Math.floor(Number(v) || 0);
-    if (def && n > 0) out[k] = Math.min(def.Max, n);
-  }
-  return out;
-}
-
-// skillTreeStore.ts
-var PLAYER_TABLE3 = "PlayerResources";
-var client6 = new DynamoDBClient7({ region: process.env.REGION || process.env.AWS_REGION });
-async function readSkillTree(playerId) {
-  const r = await client6.send(
-    new GetItemCommand6({
-      TableName: PLAYER_TABLE3,
-      Key: marshall6({ PlayerID: playerId }),
-      ProjectionExpression: "PlayerID, PlayerXp, SkillTree, SkillTreeRev",
-      ConsistentRead: true
-    })
-  );
-  const p = r.Item ? unmarshall5(r.Item) : {};
-  return {
-    Exists: !!r.Item,
-    Xp: Math.max(0, Math.floor(Number(p.PlayerXp) || 0)),
-    Tree: cleanTree(p.SkillTree),
-    Rev: p.SkillTreeRev === void 0 ? void 0 : Number(p.SkillTreeRev) || 0
-  };
-}
-async function addXp(playerId, gained) {
-  const g = Math.max(0, Math.floor(gained));
-  let after = 0;
-  if (g > 0) {
-    const r = await client6.send(
-      new UpdateItemCommand7({
-        TableName: PLAYER_TABLE3,
-        Key: marshall6({ PlayerID: playerId }),
-        UpdateExpression: "ADD PlayerXp :g",
-        ConditionExpression: "attribute_exists(PlayerID)",
-        ExpressionAttributeValues: marshall6({ ":g": g }),
-        ReturnValues: "UPDATED_NEW"
-      })
-    );
-    after = Number(r.Attributes ? unmarshall5(r.Attributes).PlayerXp : g) || g;
-  } else {
-    after = (await readSkillTree(playerId)).Xp;
-  }
-  const now = levelInfo(after);
-  const before = levelInfo(after - g);
-  return {
-    Gained: g,
-    Xp: now.Xp,
-    Level: now.Level,
-    LevelBefore: before.Level,
-    LevelUp: now.Level > before.Level,
-    XpInto: now.Into,
-    XpNeed: now.Need,
-    Points: now.Points,
-    PointsGained: now.Points - before.Points
-  };
-}
+import { DynamoDBClient as DynamoDBClient8, GetItemCommand as GetItemCommand6, UpdateItemCommand as UpdateItemCommand8 } from "@aws-sdk/client-dynamodb";
+import { marshall as marshall7, unmarshall as unmarshall6 } from "@aws-sdk/util-dynamodb";
 
 // allyLevel.ts
-import { DynamoDBClient as DynamoDBClient8, UpdateItemCommand as UpdateItemCommand8 } from "@aws-sdk/client-dynamodb";
-import { marshall as marshall7, unmarshall as unmarshall6 } from "@aws-sdk/util-dynamodb";
+import { DynamoDBClient as DynamoDBClient7, UpdateItemCommand as UpdateItemCommand7 } from "@aws-sdk/client-dynamodb";
+import { marshall as marshall6, unmarshall as unmarshall5 } from "@aws-sdk/util-dynamodb";
 var ALLY_IDS = ["Char_001", "Char_002", "Char_003", "Char_004"];
 var ALLY_MAX_LEVEL = 30;
 var ALLY_POWER_PER_LEVEL_CAP = 0.06;
-var PLAYER_TABLE4 = "PlayerResources";
-var client7 = new DynamoDBClient8({ region: process.env.REGION || process.env.AWS_REGION });
+var PLAYER_TABLE3 = "PlayerResources";
+var client6 = new DynamoDBClient7({ region: process.env.REGION || process.env.AWS_REGION });
 function isAllyId(v) {
   return typeof v === "string" && ALLY_IDS.includes(v);
 }
@@ -660,13 +573,13 @@ async function addAllyXp(playerId, party, gained) {
   const g = Math.max(0, Math.floor(gained));
   const ids = parseParty(party);
   if (g <= 0 || ids.length === 0) return [];
-  await client7.send(
-    new UpdateItemCommand8({
-      TableName: PLAYER_TABLE4,
-      Key: marshall7({ PlayerID: playerId }),
+  await client6.send(
+    new UpdateItemCommand7({
+      TableName: PLAYER_TABLE3,
+      Key: marshall6({ PlayerID: playerId }),
       UpdateExpression: "SET AllyXp = if_not_exists(AllyXp, :empty)",
       ConditionExpression: "attribute_exists(PlayerID)",
-      ExpressionAttributeValues: marshall7({ ":empty": {} })
+      ExpressionAttributeValues: marshall6({ ":empty": {} })
     })
   );
   const names = {};
@@ -675,18 +588,18 @@ async function addAllyXp(playerId, party, gained) {
     names[`#a${i}`] = id;
     sets.push(`AllyXp.#a${i} = if_not_exists(AllyXp.#a${i}, :zero) + :g`);
   });
-  const r = await client7.send(
-    new UpdateItemCommand8({
-      TableName: PLAYER_TABLE4,
-      Key: marshall7({ PlayerID: playerId }),
+  const r = await client6.send(
+    new UpdateItemCommand7({
+      TableName: PLAYER_TABLE3,
+      Key: marshall6({ PlayerID: playerId }),
       UpdateExpression: `SET ${sets.join(", ")}`,
       ConditionExpression: "attribute_exists(PlayerID)",
       ExpressionAttributeNames: names,
-      ExpressionAttributeValues: marshall7({ ":zero": 0, ":g": g }),
+      ExpressionAttributeValues: marshall6({ ":zero": 0, ":g": g }),
       ReturnValues: "UPDATED_NEW"
     })
   );
-  const after = cleanAllyXp(r.Attributes ? unmarshall6(r.Attributes).AllyXp : void 0);
+  const after = cleanAllyXp(r.Attributes ? unmarshall5(r.Attributes).AllyXp : void 0);
   return ids.map((id) => {
     const now = allyLevelInfo(after[id]);
     const before = allyLevelInfo(Math.max(0, after[id] - g));
@@ -703,25 +616,169 @@ async function addAllyXp(playerId, party, gained) {
   });
 }
 
+// skillTreeCatalog.ts
+var SKILL_NODES = [
+  // 전투형 — 내 주문을 세게, 빠르게
+  { Id: "c_power", Branch: "combat", Tier: 1, Max: 5 },
+  { Id: "c_recite", Branch: "combat", Tier: 1, Max: 3 },
+  { Id: "c_resonance", Branch: "combat", Tier: 2, Max: 3 },
+  { Id: "c_boss", Branch: "combat", Tier: 2, Max: 3 },
+  { Id: "c_pierce", Branch: "combat", Tier: 3, Max: 3 },
+  { Id: "c_focus", Branch: "combat", Tier: 3, Max: 3 },
+  { Id: "c_recite_mul", Branch: "combat", Tier: 4, Max: 2 },
+  { Id: "c_chain", Branch: "combat", Tier: 4, Max: 1 },
+  // 지원형 — 파티를 튼튼하게, 오래
+  { Id: "s_hp", Branch: "support", Tier: 1, Max: 5 },
+  { Id: "s_ally_power", Branch: "support", Tier: 1, Max: 5 },
+  { Id: "s_guard", Branch: "support", Tier: 2, Max: 3 },
+  { Id: "s_mana", Branch: "support", Tier: 2, Max: 3 },
+  { Id: "s_ally_hp", Branch: "support", Tier: 3, Max: 3 },
+  { Id: "s_evade", Branch: "support", Tier: 3, Max: 3 },
+  { Id: "s_heal", Branch: "support", Tier: 4, Max: 2 },
+  { Id: "s_revive", Branch: "support", Tier: 4, Max: 1 },
+  // 스킬 — 내 공격 · 버프 스킬의 레벨 (2026-12-08). 한 단계 = Lv +1 (Lv1 → 5). 효과(피해 배 · 레벨 줄)는 게임 skills.json skill_levels · skills.<키>.levels
+  { Id: "k_blast", Branch: "skill", Tier: 1, Max: 4 },
+  { Id: "k_chain", Branch: "skill", Tier: 1, Max: 4 },
+  { Id: "k_lance", Branch: "skill", Tier: 1, Max: 4 },
+  { Id: "k_barrage", Branch: "skill", Tier: 1, Max: 4 },
+  { Id: "k_meteor", Branch: "skill", Tier: 1, Max: 4 },
+  { Id: "k_frost", Branch: "skill", Tier: 1, Max: 4 },
+  { Id: "k_rally", Branch: "skill", Tier: 1, Max: 4 },
+  { Id: "k_shield", Branch: "skill", Tier: 1, Max: 4 }
+];
+function topSkillRank(tree) {
+  let top = 0;
+  for (const def of SKILL_NODES) {
+    if (def.Branch === "skill") top = Math.max(top, Math.min(def.Max, Math.floor(Number(tree[def.Id]) || 0)));
+  }
+  return top;
+}
+var ALLY_TECH_NODES = [
+  { Id: "t1", Max: 4 },
+  { Id: "t2", Max: 4 },
+  { Id: "t3", Max: 4 },
+  { Id: "t4", Max: 4 },
+  { Id: "ult", Max: 4 }
+];
+function findAllyTechNode(id) {
+  return typeof id === "string" ? ALLY_TECH_NODES.find((n) => n.Id === id) : void 0;
+}
+function cleanAllyTechTree(raw) {
+  const m = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const [k, v] of Object.entries(m)) {
+    const def = findAllyTechNode(k);
+    const n = Math.floor(Number(v) || 0);
+    if (def && n > 0) out[k] = Math.min(def.Max, n);
+  }
+  return out;
+}
+function findSkillNode(id) {
+  return typeof id === "string" ? SKILL_NODES.find((n) => n.Id === id) : void 0;
+}
+function cleanTree(raw) {
+  const out = {};
+  for (const [k, v] of Object.entries(raw ?? {})) {
+    const def = findSkillNode(k);
+    const n = Math.floor(Number(v) || 0);
+    if (def && n > 0) out[k] = Math.min(def.Max, n);
+  }
+  return out;
+}
+
+// skillTreeStore.ts
+var PLAYER_TABLE4 = "PlayerResources";
+var client7 = new DynamoDBClient8({ region: process.env.REGION || process.env.AWS_REGION });
+function cleanAllyTrees(raw) {
+  const m = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const id of ALLY_IDS) {
+    const t = cleanAllyTechTree(m[id]);
+    if (Object.keys(t).length > 0) out[id] = t;
+  }
+  return out;
+}
+async function readSkillTree(playerId) {
+  const r = await client7.send(
+    new GetItemCommand6({
+      TableName: PLAYER_TABLE4,
+      Key: marshall7({ PlayerID: playerId }),
+      ProjectionExpression: "PlayerID, PlayerXp, SkillTree, SkillTreeRev, AllyXp, AllySkillTree, AllySkillTreeRev",
+      ConsistentRead: true
+    })
+  );
+  const p = r.Item ? unmarshall6(r.Item) : {};
+  return {
+    Exists: !!r.Item,
+    Xp: Math.max(0, Math.floor(Number(p.PlayerXp) || 0)),
+    Tree: cleanTree(p.SkillTree),
+    Rev: p.SkillTreeRev === void 0 ? void 0 : Number(p.SkillTreeRev) || 0,
+    AllyXp: cleanAllyXp(p.AllyXp),
+    AllyTree: cleanAllyTrees(p.AllySkillTree),
+    AllyRev: p.AllySkillTreeRev === void 0 ? void 0 : Number(p.AllySkillTreeRev) || 0
+  };
+}
+async function addXp(playerId, gained) {
+  const g = Math.max(0, Math.floor(gained));
+  let after = 0;
+  if (g > 0) {
+    const r = await client7.send(
+      new UpdateItemCommand8({
+        TableName: PLAYER_TABLE4,
+        Key: marshall7({ PlayerID: playerId }),
+        UpdateExpression: "ADD PlayerXp :g",
+        ConditionExpression: "attribute_exists(PlayerID)",
+        ExpressionAttributeValues: marshall7({ ":g": g }),
+        ReturnValues: "UPDATED_NEW"
+      })
+    );
+    after = Number(r.Attributes ? unmarshall6(r.Attributes).PlayerXp : g) || g;
+  } else {
+    after = (await readSkillTree(playerId)).Xp;
+  }
+  const now = levelInfo(after);
+  const before = levelInfo(after - g);
+  return {
+    Gained: g,
+    Xp: now.Xp,
+    Level: now.Level,
+    LevelBefore: before.Level,
+    LevelUp: now.Level > before.Level,
+    XpInto: now.Into,
+    XpNeed: now.Need,
+    Points: now.Points,
+    PointsGained: now.Points - before.Points
+  };
+}
+
 // battleRules.ts
 var STORY_STAGES = {
-  p1_dike: { kills: 9, boss: false, minSeconds: 18 },
+  // 2026-12-28 (게임 전투 일지 §310 — 사용자: "모든 몬스터 체력 2배, 등장 수 절반"): 막대도 절반 (waves.json tune.kills 0.5, 올림). 7 · 8화의 두 판을 더함
+  p1_dike: { kills: 5, boss: false, minSeconds: 10 },
   // 1화 북쪽 둑
-  p1_gate: { kills: 12, boss: false, minSeconds: 24 },
+  p1_gate: { kills: 6, boss: false, minSeconds: 12 },
   // 4화 북문 앞
-  p1_field: { kills: 12, boss: false, minSeconds: 24 }
+  p1_field: { kills: 6, boss: false, minSeconds: 12 },
   // 5화 북쪽 들판
+  p1_bats: { kills: 6, boss: false, minSeconds: 12 },
+  // 7화 잠 깬 박쥐 떼
+  p1_festival: { kills: 7, boss: true, minSeconds: 14 }
+  // 8화 축제 밤의 북문 (끝에 골렘)
 };
 var MAX_ANSWERS = 600;
 var MAX_POOL = 40;
 var LEARN_MIN_ANSWERS = 3;
 var LEARN_RATE = 0.8;
-var DAMAGE_PER_CORRECT_CAP = 800;
+var DAMAGE_PER_CORRECT_CAP = 2e3;
 var ALLY_DAMAGE_PER_SECOND = 60;
+var SKILL_POWER_PER_RANK_CAP = 0.15;
+function skillDamageMul(tree) {
+  return 1 + SKILL_POWER_PER_RANK_CAP * topSkillRank(tree);
+}
 var WIN_MIN_CORRECTS = 5;
-var WIN_MIN_SECONDS = 60;
-var BOSS_KILLS = 30;
-var TOWER_BOSS_KILLS = { 5: 20, 15: 35 };
+var WIN_MIN_SECONDS = 30;
+var BOSS_KILLS = 15;
+var TOWER_BOSS_KILLS = { 5: 10, 15: 18 };
 function bossKillsFor(towerFloor) {
   return towerFloor !== void 0 && TOWER_BOSS_KILLS[towerFloor] || BOSS_KILLS;
 }
@@ -779,7 +836,7 @@ function suspicious(req, elapsedMs, corrects, opt = {}) {
   }
   if (req.seconds * 1e3 > elapsedMs + 15e3) why.push("seconds>elapsed");
   if (req.answers.length > req.seconds * 3 + 10) why.push("answers>time");
-  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push("damage>corrects");
+  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP * Math.max(1, opt.skillMul ?? 1) + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push("damage>corrects");
   if (req.stats.Recites > corrects) why.push("recites>corrects");
   if (req.stats.Interrupts > corrects) why.push("interrupts>corrects");
   if (req.stats.Dodged > req.seconds / 2 + 5) why.push("dodged>time");
@@ -837,7 +894,7 @@ async function readPlayer(me) {
     new GetItemCommand7({
       TableName: PLAYER_TABLE5,
       Key: marshall8({ PlayerID: me }),
-      ProjectionExpression: "PlayerID, BattleSession, BattleRecords, BattleTotals, AllyXp",
+      ProjectionExpression: "PlayerID, BattleSession, BattleRecords, BattleTotals, AllyXp, SkillTree",
       ConsistentRead: true
     })
   );
@@ -921,12 +978,14 @@ var handler = async (event) => {
     const now = new Date(nowMs).toISOString();
     const allyXpBefore = cleanAllyXp(player.AllyXp);
     const allyMul = allyDamageMul(req.party.map((id) => allyLevelInfo(allyXpBefore[id]).Level));
+    const skillMul = skillDamageMul(cleanTree(player.SkillTree));
     const why = suspicious(req, nowMs - Number(battle.StartedAtMs || nowMs), corrects, {
       towerFloor: battle.Tower ? Number(battle.Tower) : void 0,
       storyStage: typeof battle.Story === "string" ? battle.Story : void 0,
       // 이야기 판 (2026-12-01 게임 §146-1)
       outside,
-      allyMul
+      allyMul,
+      skillMul
     });
     const key2 = `${battle.QuizID}_${battle.Difficulty}`;
     const records = { ...player.BattleRecords ?? {} };
@@ -1091,7 +1150,7 @@ var handler = async (event) => {
     }
     const book = await grimoireFor(me, req.pool, counts);
     console.log(
-      `[FinishBattle] ${me} ${battle.BattleId} ${key2} ${summary.Result} answers ${graded} corrects ${corrects} damage ${req.stats.Damage} kills ${req.stats.Kills} seconds ${Math.round(req.seconds)} boss ${req.stats.BossDown ? "down" : "-"}${outside ? ` outside ${outside}` : ""}${allowed ? "" : " set-check-skipped"} plays ${record.Plays} wins ${record.Wins} best ${record.BestDamage}${why.length ? " SUSPICIOUS " + why.join(",") : ""} milk ${summary.Milk ? JSON.stringify(summary.Milk) : "-"} rewards ${summary.Rewards.map((r) => `${r.ItemId}x${r.Count}`).join(",") || "-"} book ${book ? `${book.Learned}/${book.Total}` : "-"} achievements ${achievementsAdded ? "added" : "-"} tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ""}`)(summary.Tower) : "-"} xp ${summary.Xp ? (({ Gained, Level, LevelUp }) => `+${Gained} Lv${Level}${LevelUp ? " UP" : ""}`)(summary.Xp) : "-"} allies ${summary.Allies?.map((a) => `${a.CharacterId}:Lv${a.Level}${a.LevelUp ? "UP" : ""}`).join(",") || "-"}${allyMul > 1 ? ` (ally cap x${allyMul.toFixed(2)})` : ""}`
+      `[FinishBattle] ${me} ${battle.BattleId} ${key2} ${summary.Result} answers ${graded} corrects ${corrects} damage ${req.stats.Damage} kills ${req.stats.Kills} seconds ${Math.round(req.seconds)} boss ${req.stats.BossDown ? "down" : "-"}${outside ? ` outside ${outside}` : ""}${allowed ? "" : " set-check-skipped"} plays ${record.Plays} wins ${record.Wins} best ${record.BestDamage}${why.length ? " SUSPICIOUS " + why.join(",") : ""} milk ${summary.Milk ? JSON.stringify(summary.Milk) : "-"} rewards ${summary.Rewards.map((r) => `${r.ItemId}x${r.Count}`).join(",") || "-"} book ${book ? `${book.Learned}/${book.Total}` : "-"} achievements ${achievementsAdded ? "added" : "-"} tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ""}`)(summary.Tower) : "-"} xp ${summary.Xp ? (({ Gained, Level, LevelUp }) => `+${Gained} Lv${Level}${LevelUp ? " UP" : ""}`)(summary.Xp) : "-"} allies ${summary.Allies?.map((a) => `${a.CharacterId}:Lv${a.Level}${a.LevelUp ? "UP" : ""}`).join(",") || "-"}${allyMul > 1 ? ` (ally cap x${allyMul.toFixed(2)})` : ""}${skillMul > 1 ? ` (skill cap x${skillMul.toFixed(2)})` : ""}`
     );
     return createSuccessResponse({ ...summary, Grimoire: book, Replayed: false });
   } catch (e) {
