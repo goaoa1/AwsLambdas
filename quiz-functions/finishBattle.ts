@@ -20,6 +20,7 @@
 //     + 경험치 · 레벨 (2026-11-30 §134 — playerLevel.ts · skillTreeStore.ts): 믿을 수 있는 판이면 Xp { Gained, Xp, Level, LevelBefore, LevelUp, XpInto, XpNeed, Points, PointsGained }
 //     + 동료 경험치 (2026-12-03 §162 — allyLevel.ts, 사용자: "동료마다 경험치"): 믿을 수 있는 판이면 데려간 동료(Party)마다 같은 경험치 →
 //       Allies [{ CharacterId, Gained, Xp, Level, LevelBefore, LevelUp, Into, Need }]. 피해 검증의 동료 몫은 데려간 동료의 레벨만큼 넓힌다(allyDamageMul)
+//     + 내 스킬 레벨 (2026-12-08 §193 — 스킬 트리 갈래 skill): 피해 검증의 맞힌 한 발 몫을 가장 높은 스킬 단계만큼 넓힌다(skillDamageMul)
 //   같은 BattleId 를 다시 받으면(응답을 못 받아 다시 보냄) 적어 둔 Summary 를 그대로 돌려준다 — 정답률 · 우유를 두 번 더하지 않는다.
 // ========================================
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
@@ -38,7 +39,8 @@ import { TOWER_MIN_CORRECTS } from './towerRules';
 import { battleXp, TOWER_XP_PER_FLOOR } from './playerLevel';
 import { addXp, type XpGain } from './skillTreeStore';
 import { addAllyXp, allyDamageMul, allyLevelInfo, cleanAllyXp, type AllyXpGain } from './allyLevel';
-import { difficultySetIds, grimoire, parseFinishRequest, suspicious, updateRecord, type BattleRecord, type BattleSession } from './battleRules';
+import { difficultySetIds, grimoire, parseFinishRequest, skillDamageMul, suspicious, updateRecord, type BattleRecord, type BattleSession } from './battleRules';
+import { cleanTree } from './skillTreeCatalog';
 
 const dynamoDBClient = new DynamoDBClient({ region: process.env.REGION });
 const PLAYER_TABLE = 'PlayerResources';
@@ -56,7 +58,7 @@ async function readPlayer(me: string) {
     new GetItemCommand({
       TableName: PLAYER_TABLE,
       Key: marshall({ PlayerID: me }),
-      ProjectionExpression: 'PlayerID, BattleSession, BattleRecords, BattleTotals, AllyXp',
+      ProjectionExpression: 'PlayerID, BattleSession, BattleRecords, BattleTotals, AllyXp, SkillTree',
       ConsistentRead: true,
     })
   );
@@ -66,6 +68,7 @@ async function readPlayer(me: string) {
         BattleRecords?: Record<string, Partial<BattleRecord>>;
         BattleTotals?: Record<string, number>;
         AllyXp?: Record<string, unknown>;   // 동료 경험치 (2026-12-03 §162) — 피해 검증의 동료 몫
+        SkillTree?: Record<string, unknown>;   // 계정 스킬 트리 (2026-12-08 §193) — 피해 검증의 내 스킬 레벨 몫
       })
     : undefined;
 }
@@ -163,11 +166,13 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     //   동료 몫은 데려간 동료의 레벨만큼 (§162 — 이번 판 경험치를 더하기 전 레벨)
     const allyXpBefore = cleanAllyXp(player.AllyXp);
     const allyMul = allyDamageMul(req.party.map((id) => allyLevelInfo(allyXpBefore[id]).Level));
+    const skillMul = skillDamageMul(cleanTree(player.SkillTree));   // 내 스킬 레벨 (§193)
     const why = suspicious(req, nowMs - Number(battle.StartedAtMs || nowMs), corrects, {
       towerFloor: battle.Tower ? Number(battle.Tower) : undefined,
       storyStage: typeof battle.Story === 'string' ? battle.Story : undefined,   // 이야기 판 (2026-12-01 게임 §146-1)
       outside,
       allyMul,
+      skillMul,
     });
     const key = `${battle.QuizID}_${battle.Difficulty}`;
     const records = { ...(player.BattleRecords ?? {}) };
@@ -370,7 +375,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
         ` book ${book ? `${book.Learned}/${book.Total}` : '-'} achievements ${achievementsAdded ? 'added' : '-'}` +
         ` tower ${summary.Tower ? (({ Floor, Best, NewBest, Credits }: TowerResult) => `${Floor} best ${Best}${NewBest ? ` NEW +${Credits}c` : ''}`)(summary.Tower as TowerResult) : '-'}` +
         ` xp ${summary.Xp ? (({ Gained, Level, LevelUp }: XpGain) => `+${Gained} Lv${Level}${LevelUp ? ' UP' : ''}`)(summary.Xp as XpGain) : '-'}` +
-        ` allies ${(summary.Allies as AllyXpGain[] | undefined)?.map((a) => `${a.CharacterId}:Lv${a.Level}${a.LevelUp ? 'UP' : ''}`).join(',') || '-'}${allyMul > 1 ? ` (ally cap x${allyMul.toFixed(2)})` : ''}`
+        ` allies ${(summary.Allies as AllyXpGain[] | undefined)?.map((a) => `${a.CharacterId}:Lv${a.Level}${a.LevelUp ? 'UP' : ''}`).join(',') || '-'}${allyMul > 1 ? ` (ally cap x${allyMul.toFixed(2)})` : ''}${skillMul > 1 ? ` (skill cap x${skillMul.toFixed(2)})` : ''}`
     );
     return createSuccessResponse({ ...summary, Grimoire: book, Replayed: false });
   } catch (e) {

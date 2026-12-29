@@ -10,6 +10,7 @@ import { effectiveStamina, MAX_STAMINA, REGEN_INTERVAL_MS } from './giftRules';
 import { parseDifficulty, questionSetId, type Difficulty } from './difficulty';
 import { parseTowerFloor } from './towerRules';
 import { parseParty } from './allyLevel';
+import { topSkillRank } from './skillTreeCatalog';
 
 export const BATTLE_STAMINA_COST = 1;
 
@@ -108,6 +109,12 @@ export const LEARN_RATE = 0.8;           //   80% 넘게 맞힘
 //   2026-11-30 (게임 Docs §141 — 사용자: "검증 조이기"): 2000 → 800. CloudWatch 30 일 36 판의 실제 승리 판 최대가 468(동료 몫 포함)
 export const DAMAGE_PER_CORRECT_CAP = 800;
 export const ALLY_DAMAGE_PER_SECOND = 60;     // 아군이 초마다 낼 수 있는 피해 (넉넉히)
+// 내 스킬 레벨 (2026-12-08 게임 §193 — 스킬 트리 갈래 skill, 노드 한 단계 = Lv +1): 맞힌 한 발 몫(DAMAGE_PER_CORRECT_CAP)을 가장 높은 스킬 단계만큼 넓힌다.
+//   게임 skills.json skill_levels.damage 의 Lv5 가 1.55 (단계 4) — 단계마다 0.15 면 1.6 으로 넉넉히. 게임 표를 이보다 크게 올리면 여기도 올려 다시 배포한다
+export const SKILL_POWER_PER_RANK_CAP = 0.15;
+export function skillDamageMul(tree: Record<string, number>): number {
+  return 1 + SKILL_POWER_PER_RANK_CAP * topSkillRank(tree);
+}
 
 // 의뢰 완료(win)를 믿는 조건 (2026-11-30, 게임 Docs §141 — 사용자: "검증 조이기"). 하나라도 어기면 의심 판 — 보상 · 경험치 · 최고 기록 없음.
 //   모든 판에 보스가 있다(waves.json boss.monster = 두루마리 골렘 — 탑 층은 체력 · 막대만 바꾼다) → 의뢰 완료 = 보스를 쓰러뜨림.
@@ -202,7 +209,13 @@ export function parseFinishRequest(body: unknown): FinishRequest | string {
 // 맞힌 수 · 걸린 시간으로 낼 수 있는 범위를 넘는 것 (이유 목록 — 비면 괜찮음)
 //   opt.towerFloor: 입장 때 서버가 받은 탑 층(보스 막대), opt.storyStage: 입장 때 받은 이야기 판, opt.outside: 이 판의 문제 묶음 밖의 답 수 (§141)
 //   opt.allyMul: 동료 몫 배수 — 데려간 동료의 레벨만큼 (allyLevel.allyDamageMul, 2026-12-03 게임 §162). 없으면 1
-export function suspicious(req: FinishRequest, elapsedMs: number, corrects: number, opt: { towerFloor?: number; storyStage?: string; outside?: number; allyMul?: number } = {}): string[] {
+//   opt.skillMul: 맞힌 한 발 몫 배수 — 내 스킬 레벨만큼 (skillDamageMul, 2026-12-08 게임 §193). 없으면 1
+export function suspicious(
+  req: FinishRequest,
+  elapsedMs: number,
+  corrects: number,
+  opt: { towerFloor?: number; storyStage?: string; outside?: number; allyMul?: number; skillMul?: number } = {}
+): string[] {
   const why: string[] = [];
   if ((opt.outside ?? 0) > 0) why.push('answers:outside-set');
   if (req.win) {
@@ -215,7 +228,7 @@ export function suspicious(req: FinishRequest, elapsedMs: number, corrects: numb
   }
   if (req.seconds * 1000 > elapsedMs + 15000) why.push('seconds>elapsed');
   if (req.answers.length > req.seconds * 3 + 10) why.push('answers>time');
-  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push('damage>corrects');
+  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP * Math.max(1, opt.skillMul ?? 1) + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push('damage>corrects');
   if (req.stats.Recites > corrects) why.push('recites>corrects');
   // 전투 도전과제(2026-11-24)가 세는 것: 끊기는 내 주문(맞힌 한 발 · 모아 쏜 한 방)으로만, 큰 공격은 2.5초 간격 + 예고라 초당 0.5 를 못 넘고,
   //   마물은 한 발에 터짐 · 번짐으로 여럿 잡힐 수 있어 넉넉히
