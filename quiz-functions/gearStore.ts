@@ -18,6 +18,7 @@ import {
   MAX_GEAR_COUNT,
   MAX_SKILL_LEVEL,
   MAX_SKILLS,
+  LEGACY_FILL_SKILLS,
   LEGACY_MAX_SKILLS,
   MAX_UPGRADE,
   SKILL_IDS,
@@ -75,7 +76,7 @@ export async function readPlayerGear(playerId: string): Promise<PlayerGearRow> {
     //   새로 저장하면(equip-gear) SkillLoadoutCap = MAX_SKILLS 가 붙어 그 뒤로는 저장한 그대로
     const savedCap = Number(p.SkillLoadoutCap) || LEGACY_MAX_SKILLS;
     if (savedCap < MAX_SKILLS && ids.length >= savedCap) {
-      for (const d of DEFAULT_SKILLS[k] ?? []) {
+      for (const d of LEGACY_FILL_SKILLS[k] ?? DEFAULT_SKILLS[k] ?? []) {
         if (ids.length >= MAX_SKILLS) break;
         if (!ids.includes(d)) ids.push(d);
       }

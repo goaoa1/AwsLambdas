@@ -48,18 +48,35 @@ export const BOOKS_TO_LEVEL = [0, 0, 1, 2, 3, 4];
 //   · 고른 것: 새 공격 스킬 여섯 · 서버에 저장 · 레벨은 지금 없앰). 스킬의 숫자(마력 · 세기)는 게임 waves.json skills — 서버는 아이디와 장착 수만 본다.
 //   보관: PlayerResources.SkillLoadout { Char_001: ["barrage", "lance", "chain"] } (차례 = 전투 단추 차례). 없는 캐릭터는 DEFAULT_SKILLS
 // 2026-12-03 (게임 Docs §161 — 사용자: "아군 버프 기술 추가"): rally 투지 · shield 수호막 (버프 — 숫자는 waves.json skills)
-export const SKILL_IDS = ['blast', 'chain', 'lance', 'barrage', 'meteor', 'frost', 'rally', 'shield'];
+// 2026-12-30 (게임 Docs §321 — 사용자: "플레이어 스킬 종류 더 많이 만들자"): 새 스킬 열아홉 (불 · 얼음 · 번개 · 빛 · 어둠 · 속성을 다루는 것).
+//   같은 날 오후 (게임 Docs §322 — 사용자: "스킬 항목 별로 2개씩 더 만들자"): 항목마다 둘씩 열둘 더 — 모두 서른아홉
+//   같은 날 밤 (게임 Docs §329 — 사용자: "장판 계열 스킬을 추가하자"): 속성마다 장판 하나씩 다섯 더 — 모두 마흔넷
+//   게임 skills.json 에 스킬을 더하면 여기에도 — 모르는 아이디가 든 셋은 equip-gear 가 통째로 거절하고, 읽을 때는 그 아이디만 빠진다
+export const SKILL_IDS = [
+  'blast', 'chain', 'lance', 'barrage', 'meteor', 'frost', 'rally', 'shield',
+  'lava', 'firewall', 'wisps', 'breath', 'volcano', 'wildfire',
+  'blizzard', 'icetrap', 'icewave', 'snowball', 'snowman', 'iceroad',
+  'thunder', 'pylon', 'orbs', 'rod', 'net', 'sparkfield',
+  'pillar', 'sanctuary', 'disc', 'stars', 'swords', 'veil',
+  'blackhole', 'brand', 'swamp', 'drain', 'shadow', 'curse',
+  'prism', 'tornado', 'detonate', 'imbue', 'rainbow', 'echo',
+];
 // 2026-12-09 (게임 §198 — 사용자: "플레이어 들고 가는 스킬 수 늘려야 함. 여섯 종 정도"): 3 → 6 — 전투 카드는 세 장씩 쪽을 넘긴다.
 //   예전 한도로 저장된 셋은 gearStore 가 읽을 때 기본 셋의 나머지로 채운다 (LEGACY_MAX_SKILLS · SkillLoadoutCap)
 export const MAX_SKILLS = 6;
 export const LEGACY_MAX_SKILLS = 3;
 // 고른 적이 없을 때 (게임 skills.json skill_loadout.default 와 같게)
 export const DEFAULT_SKILLS: Record<string, string[]> = {
-  Player: ['blast', 'chain', 'frost', 'lance', 'meteor', 'shield'],
+  Player: ['blast', 'firewall', 'chain', 'frost', 'lance', 'shield'], // 2026-12-30 (게임 §329 · 규칙 스킬-34): 유성우 → 불의 벽 — 동료가 쓸 내 장판을 처음부터 하나
   Char_001: ['barrage', 'lance', 'chain'],
   Char_002: ['meteor', 'blast', 'frost'],
   Char_003: ['blast', 'lance', 'barrage'],
   Char_004: ['chain', 'frost', 'lance'],
+};
+// 예전 한도(셋)로 저장한 묶음을 여섯으로 채울 때 쓰는 것 — 그때의 기본 셋 그대로 (2026-12-31).
+//   새 기본(불의 벽)으로 채우면 그 스킬을 모르는 예전 앱(폰 빌드 94 까지)에서 빈 칸이 되고, 늘 쓰던 유성우가 사라진다
+export const LEGACY_FILL_SKILLS: Record<string, string[]> = {
+  Player: ['blast', 'chain', 'frost', 'lance', 'meteor', 'shield'],
 };
 
 export const GEAR: GearDef[] = [

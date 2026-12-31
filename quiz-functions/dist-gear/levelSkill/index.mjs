@@ -36,15 +36,64 @@ var MAX_GEAR_COUNT = 5;
 var BOOK_ID = "Book_Skill";
 var MAX_SKILL_LEVEL = 5;
 var BOOKS_TO_LEVEL = [0, 0, 1, 2, 3, 4];
-var SKILL_IDS = ["blast", "chain", "lance", "barrage", "meteor", "frost", "rally", "shield"];
+var SKILL_IDS = [
+  "blast",
+  "chain",
+  "lance",
+  "barrage",
+  "meteor",
+  "frost",
+  "rally",
+  "shield",
+  "lava",
+  "firewall",
+  "wisps",
+  "breath",
+  "volcano",
+  "wildfire",
+  "blizzard",
+  "icetrap",
+  "icewave",
+  "snowball",
+  "snowman",
+  "iceroad",
+  "thunder",
+  "pylon",
+  "orbs",
+  "rod",
+  "net",
+  "sparkfield",
+  "pillar",
+  "sanctuary",
+  "disc",
+  "stars",
+  "swords",
+  "veil",
+  "blackhole",
+  "brand",
+  "swamp",
+  "drain",
+  "shadow",
+  "curse",
+  "prism",
+  "tornado",
+  "detonate",
+  "imbue",
+  "rainbow",
+  "echo"
+];
 var MAX_SKILLS = 6;
 var LEGACY_MAX_SKILLS = 3;
 var DEFAULT_SKILLS = {
-  Player: ["blast", "chain", "frost", "lance", "meteor", "shield"],
+  Player: ["blast", "firewall", "chain", "frost", "lance", "shield"],
+  // 2026-12-30 (게임 §329 · 규칙 스킬-34): 유성우 → 불의 벽 — 동료가 쓸 내 장판을 처음부터 하나
   Char_001: ["barrage", "lance", "chain"],
   Char_002: ["meteor", "blast", "frost"],
   Char_003: ["blast", "lance", "barrage"],
   Char_004: ["chain", "frost", "lance"]
+};
+var LEGACY_FILL_SKILLS = {
+  Player: ["blast", "chain", "frost", "lance", "meteor", "shield"]
 };
 var GEAR = [
   { ItemId: "Gear_W_Branch", Slot: "Weapon", Rarity: "Common", Name: "\uB098\uBB47\uAC00\uC9C0 \uC9C0\uD321\uC774", Desc: "\uC8FC\uBB38 \uC704\uB825 +10%", Stats: { Power: 0.1 }, Price: 120, Level: 0 },
@@ -146,7 +195,7 @@ async function readPlayerGear(playerId) {
     const ids = [...new Set(v.map((x) => String(x)).filter(isSkillId))].slice(0, MAX_SKILLS);
     const savedCap = Number(p.SkillLoadoutCap) || LEGACY_MAX_SKILLS;
     if (savedCap < MAX_SKILLS && ids.length >= savedCap) {
-      for (const d of DEFAULT_SKILLS[k] ?? []) {
+      for (const d of LEGACY_FILL_SKILLS[k] ?? DEFAULT_SKILLS[k] ?? []) {
         if (ids.length >= MAX_SKILLS) break;
         if (!ids.includes(d)) ids.push(d);
       }
