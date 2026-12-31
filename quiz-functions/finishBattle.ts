@@ -39,7 +39,7 @@ import { TOWER_MIN_CORRECTS } from './towerRules';
 import { battleXp, TOWER_XP_PER_FLOOR } from './playerLevel';
 import { addXp, type XpGain } from './skillTreeStore';
 import { addAllyXp, allyDamageMul, allyLevelInfo, cleanAllyXp, type AllyXpGain } from './allyLevel';
-import { difficultySetIds, grimoire, parseFinishRequest, skillDamageMul, suspicious, updateRecord, type BattleRecord, type BattleSession } from './battleRules';
+import { difficultySetIds, grimoire, manaSteps, parseFinishRequest, rewardDifficulty, skillDamageMul, suspicious, WIN_MIN_CORRECTS, updateRecord, type BattleRecord, type BattleSession } from './battleRules';
 import { cleanTree } from './skillTreeCatalog';
 
 const dynamoDBClient = new DynamoDBClient({ region: process.env.REGION });
@@ -243,6 +243,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
           CharacterId: battle.CharacterId,
           Corrects: corrects,
           Wrong: graded - corrects,
+          QuizDone: corrects >= WIN_MIN_CORRECTS,
           Kills: req.stats.Kills,
           Recites: req.stats.Recites,
           Interrupts: req.stats.Interrupts,
@@ -277,7 +278,7 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // 4-2) 장비 · 스킬 책 보상 (2026-11-25, 사용자: "장비 · 스킬 … 전투 보상") — 의뢰 완료 · 믿을 수 있는 판만. 실패해도 판 끝은 막지 않는다
     if (req.win && why.length === 0) {
       try {
-        const rewards = await grantBattleRewards(me, String(battle.Difficulty || 'normal'), String(battle.QuizID || '1'), req.stats.BossDown);
+        const rewards = await grantBattleRewards(me, rewardDifficulty(String(battle.Difficulty || 'normal'), corrects), String(battle.QuizID || '1'), req.stats.BossDown);
         summary.Rewards = rewards;
         if (rewards.length) {
           await dynamoDBClient
@@ -300,8 +301,8 @@ export const handler = async (event: APIGatewayProxyEvent): Promise<APIGatewayPr
     // 4-3) 시련의 탑 (2026-11-30, 사용자: 첫 돌파 보상 · 계정 기록 "배포") — 입장 때 서버가 받은 층만. 실패해도 판 끝은 막지 않는다
     if (battle.Tower) {
       try {
-        //   첫 돌파로 세는 판: 의뢰 완료 · 믿을 수 있는 판 · 보스를 쓰러뜨림 · 다시 매긴 맞힌 수 TOWER_MIN_CORRECTS 이상
-        const towerWin = req.win && why.length === 0 && req.stats.BossDown && corrects >= TOWER_MIN_CORRECTS;
+        //   첫 돌파로 세는 판: 의뢰 완료 · 믿을 수 있는 판 · 보스를 쓰러뜨림 · 다시 매긴 맞힌 수(+ 시간이 채운 몫, 2026-12-30) TOWER_MIN_CORRECTS 이상
+        const towerWin = req.win && why.length === 0 && req.stats.BossDown && manaSteps(corrects, req.seconds) >= TOWER_MIN_CORRECTS;
         const tower: TowerResult = towerWin ? await grantTowerClear(me, Number(battle.Tower), now) : await towerStatus(me, Number(battle.Tower));
         summary.Tower = tower;
         await dynamoDBClient

@@ -126,9 +126,22 @@ export function skillDamageMul(tree: Record<string, number>): number {
 //   모든 판에 보스가 있다(waves.json boss.monster = 두루마리 골렘 — 탑 층은 체력 · 막대만 바꾼다) → 의뢰 완료 = 보스를 쓰러뜨림.
 //   보스는 처치 막대가 차야 나온다 = 적힌 수(waves.json boss.kills 30, stages.json floors[].boss.kills 5 층 20 · 15 층 35) × waves.json tune.kills 0.5 (올림).
 //   게임 데이터를 바꾸면 여기도 바꾼다. 서버의 막대가 더 낮은 것은 괜찮다(예전 앱의 30 마리도 통과한다) — 더 높으면 이긴 판이 모두 의심 판이 된다
-export const WIN_MIN_CORRECTS = 5;     // 다시 매긴 맞힌 수 (시련의 탑 첫 돌파 TOWER_MIN_CORRECTS 와 같은 값)
+export const WIN_MIN_CORRECTS = 5;     // 다시 매긴 맞힌 수 (시련의 탑 첫 돌파 TOWER_MIN_CORRECTS 와 같은 값). 2026-12-30 부터는 시간이 채운 몫도 센다 — 아래 manaSteps
 export const WIN_MIN_SECONDS = 30;     // 막대 × 2 초. 전장이 비면 다음 떼가 바로 오므로 센 사람은 빠르다 (2026-12-28: 60 → 30, 막대가 절반이 되어)
 export const BOSS_KILLS = 15;          // 2026-12-28: 30 → 15 (게임 전투 일지 §310)
+// 저절로 차는 퀴즈 진행도 (2026-12-30, 게임 전투 일지 §326 — 사용자: "문제 맞추지 않아도 전투 모드 진입할 수 있게 퀴즈 진행도를 자동으로 차오르게 하자. 가만둬도 되지만
+//   문제풀면 더 빠르다."): 퀴즈 타임의 다섯 칸이 시간으로도 찬다 (게임 waves.json phases.auto_fill 30 초 = 한 칸 6 초). 그래서 한 판의 마력은 맞힌 수 + 흐른 시간만큼 나온다.
+//   AUTO_STEP_SECONDS = 시간이 한 칸을 채우는 가장 짧은 초로 보는 값. 게임 값(6)보다 짧게 두어, 게임에서 auto_fill 을 15 초까지 줄여도 여기를 다시 올리지 않아도 된다.
+//   한 문제도 안 푼 판도 믿을 수 있는 판이다(우유 · 경험치 · 장비 · 탑). 문제를 푼 것에 주는 것만 WIN_MIN_CORRECTS 를 그대로 지킨다: 난이도에 따라 커지는 보상(finishBattle.ts
+//   rewardDifficulty) · 도전과제의 퀴즈 완주 · 단 정복 · 완벽한 퀴즈(achievementStats.ts)
+export const AUTO_STEP_SECONDS = 3;
+export function manaSteps(corrects: number, seconds: number): number {
+  return Math.max(0, corrects) + Math.floor(Math.max(0, seconds) / AUTO_STEP_SECONDS);
+}
+// 난이도는 식만 어렵게 하고 마물은 그대로다 — 어려운 난이도를 골라 놓고 풀지 않는 쪽이 이득이 되지 않게, 다섯을 못 맞힌 판의 보상은 쉬움 기준
+export function rewardDifficulty(difficulty: string, corrects: number): string {
+  return corrects >= WIN_MIN_CORRECTS ? difficulty : 'easy';
+}
 const TOWER_BOSS_KILLS: Record<number, number> = { 5: 10, 15: 18 };
 export function bossKillsFor(towerFloor?: number): number {
   return (towerFloor !== undefined && TOWER_BOSS_KILLS[towerFloor]) || BOSS_KILLS;
@@ -224,24 +237,25 @@ export function suspicious(
   opt: { towerFloor?: number; storyStage?: string; outside?: number; allyMul?: number; skillMul?: number } = {}
 ): string[] {
   const why: string[] = [];
+  const steps = manaSteps(corrects, req.seconds);   // 맞힌 수 + 시간이 채운 몫 (2026-12-30 게임 §326). 시간은 아래 seconds>elapsed 가 서버 시계로 막는다
   if ((opt.outside ?? 0) > 0) why.push('answers:outside-set');
   if (req.win) {
     // 이야기 판(2026-12-01): 그 판의 막대 · 보스 · 가장 짧은 시간. 나머지(맞힌 수 · 피해 · 시간 범위)는 보통 판과 같다
     const story = opt.storyStage !== undefined ? STORY_STAGES[opt.storyStage] : undefined;
     if ((story ? story.boss : true) && !req.stats.BossDown) why.push('win:no-boss');
     if (req.stats.Kills < (story ? story.kills : bossKillsFor(opt.towerFloor))) why.push('win:kills<bar');
-    if (corrects < WIN_MIN_CORRECTS) why.push('win:corrects');
+    if (steps < WIN_MIN_CORRECTS) why.push('win:corrects');
     if (req.seconds < (story ? story.minSeconds : WIN_MIN_SECONDS)) why.push('win:too-fast');
   }
   if (req.seconds * 1000 > elapsedMs + 15000) why.push('seconds>elapsed');
   if (req.answers.length > req.seconds * 3 + 10) why.push('answers>time');
-  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP * Math.max(1, opt.skillMul ?? 1) + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push('damage>corrects');
+  if (req.stats.Damage > steps * DAMAGE_PER_CORRECT_CAP * Math.max(1, opt.skillMul ?? 1) + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push('damage>corrects');
   if (req.stats.Recites > corrects) why.push('recites>corrects');
   // 전투 도전과제(2026-11-24)가 세는 것: 끊기는 내 주문(맞힌 한 발 · 모아 쏜 한 방)으로만, 큰 공격은 2.5초 간격 + 예고라 초당 0.5 를 못 넘고,
   //   마물은 한 발에 터짐 · 번짐으로 여럿 잡힐 수 있어 넉넉히
-  if (req.stats.Interrupts > corrects) why.push('interrupts>corrects');
+  if (req.stats.Interrupts > steps) why.push('interrupts>corrects');
   if (req.stats.Dodged > req.seconds / 2 + 5) why.push('dodged>time');
-  if (req.stats.Kills > corrects * 8 + 10) why.push('kills>corrects');
+  if (req.stats.Kills > steps * 8 + 10) why.push('kills>corrects');
   return why;
 }
 

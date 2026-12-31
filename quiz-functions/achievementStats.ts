@@ -99,6 +99,7 @@ export interface FinishedBattle {
   CharacterId?: string;
   Corrects: number;     // 서버가 다시 매긴 맞힌 수
   Wrong: number;        // 서버가 다시 매긴 틀린 수
+  QuizDone: boolean;    // 식을 다섯 넘게 맞힌 판 (2026-12-30 게임 §326 — 풀지 않고 이긴 판도 믿는 판이 되어서, 퀴즈 도전과제 셋은 이것을 본다)
   Kills: number;
   Recites: number;      // 암송 (식이 뜬 뒤 3초 안에 맞힘)
   Interrupts: number;   // 보스의 두루마리 읽기를 끊은 수
@@ -107,6 +108,7 @@ export interface FinishedBattle {
 
 /** PlayerStats 에 더할 것 (ADD 식 · 값, 없으면 null).
  *  기존 도전과제: 의뢰 완료 = 퀴즈 완주 · 단 정복 · 모두와 함께, 틀린 식 없이 의뢰 완료 = 완벽한 퀴즈, 맞힌 수 = 누적 정답(후퇴 판도).
+ *  퀴즈 완주 · 단 정복 · 완벽한 퀴즈는 QuizDone 인 판만 — 예전에는 다섯을 맞혀야 믿는 판이라 늘 그랬다
  *  번개 손 · 행운 · 최고 집중 · 숙련(현실 연결)은 교실 판의 시간 · 스킬 기준이라 세지 않는다 */
 export function battleStatUpdate(b: FinishedBattle): { adds: string[]; values: Record<string, unknown> } | null {
   const adds: string[] = [];
@@ -121,10 +123,12 @@ export function battleStatUpdate(b: FinishedBattle): { adds: string[]; values: R
   if (b.Interrupts > 0) add('BossInterrupts', ':breaks', b.Interrupts);
   if (b.Dodged > 0) add('BattleDodges', ':dodged', b.Dodged);
   if (b.Win) {
-    add('QuizzesCompleted', ':one', 1);
-    if (b.QuizID) add('ClearedQuizIds', ':quiz', new Set([String(b.QuizID)]));
+    if (b.QuizDone) {
+      add('QuizzesCompleted', ':one', 1);
+      if (b.QuizID) add('ClearedQuizIds', ':quiz', new Set([String(b.QuizID)]));
+      if (b.Wrong === 0) adds.push('PerfectQuizzes :one');
+    }
     if (b.CharacterId) add('CharactersPlayed', ':char', new Set([b.CharacterId]));
-    if (b.Wrong === 0 && b.Corrects > 0) adds.push('PerfectQuizzes :one');
   }
   return adds.length ? { adds, values } : null;
 }

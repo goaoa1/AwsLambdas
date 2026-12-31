@@ -96,10 +96,12 @@ function battleStatUpdate(b) {
   if (b.Interrupts > 0) add("BossInterrupts", ":breaks", b.Interrupts);
   if (b.Dodged > 0) add("BattleDodges", ":dodged", b.Dodged);
   if (b.Win) {
-    add("QuizzesCompleted", ":one", 1);
-    if (b.QuizID) add("ClearedQuizIds", ":quiz", /* @__PURE__ */ new Set([String(b.QuizID)]));
+    if (b.QuizDone) {
+      add("QuizzesCompleted", ":one", 1);
+      if (b.QuizID) add("ClearedQuizIds", ":quiz", /* @__PURE__ */ new Set([String(b.QuizID)]));
+      if (b.Wrong === 0) adds.push("PerfectQuizzes :one");
+    }
     if (b.CharacterId) add("CharactersPlayed", ":char", /* @__PURE__ */ new Set([b.CharacterId]));
-    if (b.Wrong === 0 && b.Corrects > 0) adds.push("PerfectQuizzes :one");
   }
   return adds.length ? { adds, values } : null;
 }
@@ -778,6 +780,13 @@ function skillDamageMul(tree) {
 var WIN_MIN_CORRECTS = 5;
 var WIN_MIN_SECONDS = 30;
 var BOSS_KILLS = 15;
+var AUTO_STEP_SECONDS = 3;
+function manaSteps(corrects, seconds) {
+  return Math.max(0, corrects) + Math.floor(Math.max(0, seconds) / AUTO_STEP_SECONDS);
+}
+function rewardDifficulty(difficulty, corrects) {
+  return corrects >= WIN_MIN_CORRECTS ? difficulty : "easy";
+}
 var TOWER_BOSS_KILLS = { 5: 10, 15: 18 };
 function bossKillsFor(towerFloor) {
   return towerFloor !== void 0 && TOWER_BOSS_KILLS[towerFloor] || BOSS_KILLS;
@@ -826,21 +835,22 @@ function parseFinishRequest(body) {
 }
 function suspicious(req, elapsedMs, corrects, opt = {}) {
   const why = [];
+  const steps = manaSteps(corrects, req.seconds);
   if ((opt.outside ?? 0) > 0) why.push("answers:outside-set");
   if (req.win) {
     const story = opt.storyStage !== void 0 ? STORY_STAGES[opt.storyStage] : void 0;
     if ((story ? story.boss : true) && !req.stats.BossDown) why.push("win:no-boss");
     if (req.stats.Kills < (story ? story.kills : bossKillsFor(opt.towerFloor))) why.push("win:kills<bar");
-    if (corrects < WIN_MIN_CORRECTS) why.push("win:corrects");
+    if (steps < WIN_MIN_CORRECTS) why.push("win:corrects");
     if (req.seconds < (story ? story.minSeconds : WIN_MIN_SECONDS)) why.push("win:too-fast");
   }
   if (req.seconds * 1e3 > elapsedMs + 15e3) why.push("seconds>elapsed");
   if (req.answers.length > req.seconds * 3 + 10) why.push("answers>time");
-  if (req.stats.Damage > corrects * DAMAGE_PER_CORRECT_CAP * Math.max(1, opt.skillMul ?? 1) + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push("damage>corrects");
+  if (req.stats.Damage > steps * DAMAGE_PER_CORRECT_CAP * Math.max(1, opt.skillMul ?? 1) + req.seconds * ALLY_DAMAGE_PER_SECOND * Math.max(1, opt.allyMul ?? 1)) why.push("damage>corrects");
   if (req.stats.Recites > corrects) why.push("recites>corrects");
-  if (req.stats.Interrupts > corrects) why.push("interrupts>corrects");
+  if (req.stats.Interrupts > steps) why.push("interrupts>corrects");
   if (req.stats.Dodged > req.seconds / 2 + 5) why.push("dodged>time");
-  if (req.stats.Kills > corrects * 8 + 10) why.push("kills>corrects");
+  if (req.stats.Kills > steps * 8 + 10) why.push("kills>corrects");
   return why;
 }
 function updateRecord(prev, win, stats, trusted, now) {
@@ -1049,6 +1059,7 @@ var handler = async (event) => {
           CharacterId: battle.CharacterId,
           Corrects: corrects,
           Wrong: graded - corrects,
+          QuizDone: corrects >= WIN_MIN_CORRECTS,
           Kills: req.stats.Kills,
           Recites: req.stats.Recites,
           Interrupts: req.stats.Interrupts,
@@ -1077,7 +1088,7 @@ var handler = async (event) => {
     }
     if (req.win && why.length === 0) {
       try {
-        const rewards = await grantBattleRewards(me, String(battle.Difficulty || "normal"), String(battle.QuizID || "1"), req.stats.BossDown);
+        const rewards = await grantBattleRewards(me, rewardDifficulty(String(battle.Difficulty || "normal"), corrects), String(battle.QuizID || "1"), req.stats.BossDown);
         summary.Rewards = rewards;
         if (rewards.length) {
           await dynamoDBClient.send(
@@ -1096,7 +1107,7 @@ var handler = async (event) => {
     }
     if (battle.Tower) {
       try {
-        const towerWin = req.win && why.length === 0 && req.stats.BossDown && corrects >= TOWER_MIN_CORRECTS;
+        const towerWin = req.win && why.length === 0 && req.stats.BossDown && manaSteps(corrects, req.seconds) >= TOWER_MIN_CORRECTS;
         const tower = towerWin ? await grantTowerClear(me, Number(battle.Tower), now) : await towerStatus(me, Number(battle.Tower));
         summary.Tower = tower;
         await dynamoDBClient.send(
